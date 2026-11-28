@@ -97,6 +97,26 @@ const HEADER = 36;
 export const MAX_PIXELS = 4_000_000;
 const DASHBOARD_WIDTH = { default: 1280, min: 480, max: 2560 };
 const WIDGET_SIZE = { width: 640, height: 360, min: 80, max: 1600, scale: 1.5 };
+
+/** The width of one grid column at a snapshot width. */
+const columnWidth = (width: number) => (width - GAP * (GRID_COLUMNS + 1)) / GRID_COLUMNS;
+
+/** The exact card size of a layout item; the one formula for whole-dashboard snapshots and cardSize. */
+const cardBox = (item: { w: number; h: number }, col: number) => ({
+  w: item.w * col + (item.w - 1) * GAP,
+  h: item.h * ROW_HEIGHT - GAP,
+});
+
+/**
+ * The logical size (not device pixels) a layout item's card has in a whole-dashboard snapshot of default width. A
+ * single-widget snapshot uses it so the widget is fitted (status rows, table rows, labels) like on the dashboard
+ * instead of in the 640x360 preview shape.
+ */
+export function cardSize(item: { w: number; h: number }): { width: number; height: number } {
+  const box = cardBox(item, columnWidth(DASHBOARD_WIDTH.default));
+  return { width: Math.round(box.w), height: Math.round(box.h) };
+}
+
 /** Room kept at the bottom of a cropped dashboard for the line saying what was left out. */
 const CROP_NOTE = 40;
 /** Room for the line crediting the data sources, when the dashboard uses connectors that ask for one. */
@@ -584,7 +604,7 @@ export function renderDashboardPng(
   const svgBytes = options.svgBytes ?? SVG_BYTES;
   const theme = THEMES[options.theme ?? 'light'];
   const width = clamp(options.width, DASHBOARD_WIDTH.default, DASHBOARD_WIDTH.min, DASHBOARD_WIDTH.max);
-  const col = (width - GAP * (GRID_COLUMNS + 1)) / GRID_COLUMNS;
+  const col = columnWidth(width);
   // The view this picture shows: the line under the title and the dimming always use the same values.
   const values = options.parameters ?? defaultParameterValues(doc.parameters);
   // The same text as presentation mode's summary (core parameterSummary): every filter, defaults included.
@@ -634,8 +654,7 @@ export function renderDashboardPng(
   let size = parts.reduce((sum, part) => sum + part.length, 0);
   for (const { item, y, widget, result } of visible) {
     const x = GAP + item.x * (col + GAP);
-    const w = item.w * col + (item.w - 1) * GAP;
-    const h = item.h * ROW_HEIGHT - GAP;
+    const { w, h } = cardBox(item, col);
     const heavy = ECHARTS_TYPES.has(widget.type) && result !== undefined;
     // Text, KPI and table cards are drawn anyway: their size bounds them, and they keep the page readable.
     const late = heavy && (Date.now() - started > drawTimeMs || size > svgBytes);

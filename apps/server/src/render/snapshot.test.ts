@@ -21,6 +21,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { buildTemplate, listTemplates } from '../services/templates.ts';
 import { interTextWidth } from './measure.ts';
 import {
+  cardSize,
   DRAW_TIME_MS,
   drawLimits,
   echartsSvg,
@@ -1302,5 +1303,14 @@ describe('cross-filter in snapshots', () => {
     expect(pixelsOf(all, light.muted)).toBeGreaterThan(100);
     expect(pixelsOf(all, light.categorical[0]!)).toBe(0);
     expect(pixelsOf(all, light.categorical[1]!)).toBe(0);
+  });
+});
+
+describe('cardSize', () => {
+  it('is the card a layout item gets on a 1280 px wide dashboard snapshot', () => {
+    // (1280 - 13 * 12) / 12 = 93.67 per column; h * 80 - 12 tall.
+    expect(cardSize({ w: 12, h: 4 })).toEqual({ width: 1256, height: 308 });
+    expect(cardSize({ w: 3, h: 6 })).toEqual({ width: 305, height: 468 });
+    expect(cardSize({ w: 4, h: 6 })).toEqual({ width: 411, height: 468 });
   });
 });
