@@ -1,82 +1,33 @@
 /**
  * Outbound HTTP for user-supplied URLs.
  *
- * Guards against SSRF: https:// on port 443 to public addresses only, unless the caller passes the operator's
- * ALLOW_PRIVATE_HOSTS (util/private-hosts.ts) for a dashboard that may use it (DashboardService decides). Every
- * resolved address is checked inside the socket's DNS lookup, redirects are followed manually and re-checked, and
- * both time and response size are capped. Connector hosts are fixed in code and use `fetchJson` directly.
+ * @carnaby/safe-fetch is the guard: https:// on port 443 to public addresses only, unless the caller passes the
+ * operator's ALLOW_PRIVATE_HOSTS (util/private-hosts.ts) for a dashboard that may use it (DashboardService decides).
+ * It checks every resolved address inside the socket's DNS lookup, follows redirects by hand and re-checks them,
+ * attaches credentials per hop and caps time and size. This module keeps patchbay's side: the English texts users
+ * and agents see (`toHttpError`), which failures are lasting, the JSON limits, and a synchronous URL check for
+ * save-time answers. Connector hosts are fixed in code and use `fetchJson` directly.
  */
-import { lookup as dnsLookup, type LookupAddress, type LookupAllOptions } from 'node:dns';
-import { BlockList, isIP, type LookupFunction } from 'node:net';
-import { bindingLabel, bindingMatches, type SecretPlacement } from '@patchbay/core';
-import { Agent, type Dispatcher, fetch as undiciFetch } from 'undici';
+
+import { isIP } from 'node:net';
+import {
+  type CredentialProvider,
+  type DnsResolver,
+  isPrivateAddress,
+  SafeFetchError,
+  safeFetch,
+} from '@carnaby/safe-fetch';
+import { isSecretError, sanitize } from '@carnaby/vault';
+import { CREDENTIAL_ERRORS } from '@patchbay/core';
 import { HttpError, lastingError } from './errors.ts';
 import { jsonShapeProblem, MAX_JSON_DEPTH } from './json-shape.ts';
 import { type PrivateHosts, urlPort } from './private-hosts.ts';
 import { USER_AGENT } from './version.ts';
 
+export { isPrivateAddress } from '@carnaby/safe-fetch';
+
 const MAX_BYTES = 5 * 1024 * 1024;
 const TIMEOUT_MS = 10_000;
-
-/**
- * Every range that must never be reached from user-supplied URLs. IPv6 forms
- * that embed IPv4 (mapped, compatible, NAT64, 6to4) are blocked wholesale,
- * because the URL parser normalises them into shapes that string checks miss.
- */
-const BLOCKED = new BlockList();
-for (const [net, prefix] of [
-  ['0.0.0.0', 8],
-  ['10.0.0.0', 8],
-  ['100.64.0.0', 10],
-  ['127.0.0.0', 8],
-  ['169.254.0.0', 16],
-  ['172.16.0.0', 12],
-  ['192.0.0.0', 24],
-  ['192.0.2.0', 24],
-  ['192.88.99.0', 24], // 6to4 relay anycast (deprecated, RFC 7526)
-  ['192.168.0.0', 16],
-  ['198.18.0.0', 15],
-  ['198.51.100.0', 24],
-  ['203.0.113.0', 24],
-  ['224.0.0.0', 3],
-] as const) {
-  BLOCKED.addSubnet(net, prefix, 'ipv4');
-}
-for (const [net, prefix] of [
-  ['::', 96], // unspecified, loopback and IPv4-compatible (IPv4-mapped is matched against the IPv4 rules by Node)
-  ['::ffff:0:0:0', 96], // IPv4-translated (SIIT), e.g. ::ffff:0:127.0.0.1
-  ['64:ff9b::', 96], // NAT64
-  ['64:ff9b:1::', 48],
-  ['100::', 64], // discard
-  ['100:0:0:1::', 64], // dummy prefix (RFC 9780)
-  ['2001::', 23], // IETF protocol assignments: Teredo (embeds IPv4), benchmarking, ORCHID, ...
-  ['2001:db8::', 32], // documentation
-  ['2002::', 16], // 6to4
-  ['3fff::', 20], // documentation (RFC 9637)
-  ['5f00::', 16], // SRv6 SIDs (RFC 9602)
-  ['fc00::', 7], // unique local
-  ['fe80::', 10], // link local
-  ['fec0::', 10], // site local (deprecated, still routed by some stacks)
-  ['ff00::', 8], // multicast
-] as const) {
-  BLOCKED.addSubnet(net, prefix, 'ipv6');
-}
-
-const IPV4_MAPPED = new BlockList();
-IPV4_MAPPED.addSubnet('::ffff:0:0', 96, 'ipv6');
-/** Everything else outside 2000::/3 is unallocated or special-purpose, so it is refused rather than listed. */
-const GLOBAL_UNICAST = new BlockList();
-GLOBAL_UNICAST.addSubnet('2000::', 3, 'ipv6');
-
-export function isPrivateAddress(raw: string): boolean {
-  const ip = raw.replace(/^\[|\]$/g, '').split('%')[0]!;
-  const family = isIP(ip);
-  if (family === 0) return true; // not an IP at all: refuse rather than guess
-  if (family === 4) return BLOCKED.check(ip, 'ipv4');
-  // An IPv4-mapped address is the IPv4 address it carries; Node checks it against the IPv4 rules.
-  if (IPV4_MAPPED.check(ip, 'ipv6')) return BLOCKED.check(ip, 'ipv6');
-  return !GLOBAL_UNICAST.check(ip, 'ipv6') || BLOCKED.check(ip, 'ipv6');
-}
 
 /** What the guard tells the user. The http and port texts name the setting, so a self-hoster knows what to change. */
 export const URL_MESSAGES = {
@@ -93,128 +44,154 @@ export const URL_MESSAGES = {
 } as const;
 
 /**
- * How a hop may connect. public: every address public (the only mode without a list). mixed (https on 443 with a
- * list): each address public or allowed by the list. lan (plain http or another port): each address allowed by the
- * list, so plain http never reaches a public address the list does not cover.
+ * The package reports a bad `Location` and an https:// to http:// redirect with one code and no field that tells them
+ * apart, and its message texts are never matched, so both get this sentence.
  */
-export type HopMode = 'public' | 'mixed' | 'lan';
+const REDIRECT_REFUSED =
+  'The address redirected to an address Patchbay does not follow (an invalid address, or from https:// to http://), so the request was stopped.';
+
+const sizeLabel = (bytes: number) =>
+  bytes >= 1024 * 1024 ? `${bytes / 1024 / 1024} MB` : `${Math.round(bytes / 1024)} KB`;
 
 /**
- * The checks on a URL before any connection, and the mode of its hop. An IP literal is decided here (no DNS lookup
- * happens for it); a name is decided by the lookup (`guardedLookup`).
+ * The checks the package runs on a URL before any connection, mirrored: the package does not export its own. Used
+ * only for early save-time answers (DashboardService); the fetch stays the boundary, and a drift test runs the same
+ * URLs through both. Returns the parsed URL, or the refusal the fetch would throw on its first hop.
  */
-export function checkUrl(raw: string, privateHosts: PrivateHosts | null = null): { url: URL; mode: HopMode } {
+function urlRefusal(raw: string, privateHosts: PrivateHosts | null): URL | SafeFetchError {
+  // Only an invalid_url keeps its message (the package's text, word for word); `toHttpError` words the others.
+  const refuse = (
+    code: 'invalid_url' | 'plain_http_not_allowed' | 'port_not_allowed' | 'blocked_address',
+    message: string,
+    host?: string,
+  ) =>
+    new SafeFetchError(
+      code,
+      message,
+      host === undefined ? { hop: 0, phase: 'url' } : { hop: 0, phase: 'url', host },
+    );
   let url: URL;
   try {
     url = new URL(raw);
   } catch {
-    throw lastingError(400, 'Invalid URL');
+    return refuse('invalid_url', 'Invalid URL');
   }
   const plain = url.protocol === 'http:';
-  if (url.protocol !== 'https:' && !plain) throw lastingError(400, 'Only https:// URLs are allowed');
-  // Before the credentials check, so a public instance keeps answering plain http:// with the https-only text.
-  if (!privateHosts && plain) throw lastingError(400, URL_MESSAGES.httpOff);
-  if (url.username || url.password) throw lastingError(400, 'URLs with credentials are not allowed');
+  if (url.protocol !== 'https:' && !plain) return refuse('invalid_url', 'Only https:// URLs are allowed');
   const host = url.hostname.replace(/^\[|\]$/g, '');
-  const otherPort = url.port !== '' && url.port !== '443';
+  // Before the credentials check, so a public instance answers every plain http:// URL the same way.
+  if (!privateHosts && plain) return refuse('plain_http_not_allowed', 'plain http', host);
+  if (url.username || url.password) return refuse('invalid_url', 'URLs with credentials are not allowed');
+  const port = urlPort(url);
+  const otherPort = port !== 443;
+  const literal = isIP(host) !== 0;
   if (!privateHosts) {
-    if (otherPort) throw lastingError(400, URL_MESSAGES.portOff);
-    if (isIP(host) && isPrivateAddress(host)) throw lastingError(400, URL_MESSAGES.privateOff);
-    return { url, mode: 'public' };
+    if (otherPort) return refuse('port_not_allowed', 'port', host);
+    if (literal && isPrivateAddress(host)) return refuse('blocked_address', 'blocked', host);
+    return url;
   }
-  if (isIP(host)) {
-    if (privateHosts.listsHost(host, urlPort(url))) return { url, mode: 'lan' };
-    if (plain || otherPort || isPrivateAddress(host)) throw lastingError(400, URL_MESSAGES.notListed(host));
-    return { url, mode: 'public' };
+  if (literal) {
+    if (privateHosts.listsHost(host, port)) return url;
+    if (isPrivateAddress(host)) return refuse('blocked_address', 'blocked', host);
+    if (plain) return refuse('plain_http_not_allowed', 'plain http', host);
+    if (otherPort) return refuse('port_not_allowed', 'port', host);
+    return url;
   }
-  return { url, mode: plain || otherPort ? 'lan' : 'mixed' };
-}
-
-/** The next hop of a redirect: the same checks as the first one, and never from https:// down to http://. */
-export function redirectTarget(
-  from: URL,
-  location: string,
-  privateHosts: PrivateHosts | null = null,
-): { url: URL; mode: HopMode } {
-  let target: string;
-  try {
-    target = new URL(location, from).toString();
-  } catch {
-    throw new HttpError(502, 'Invalid redirect');
-  }
-  let next: { url: URL; mode: HopMode };
-  try {
-    next = checkUrl(target, privateHosts);
-  } catch (e) {
-    // The upstream chose this address and may choose another: transient.
-    throw e instanceof HttpError ? new HttpError(e.status, e.message) : e;
-  }
-  if (from.protocol === 'https:' && next.url.protocol === 'http:')
-    throw new HttpError(502, URL_MESSAGES.downgrade);
-  return next;
-}
-
-/** DNS answers for the guard; tests pass a fake. */
-export type Resolver = (
-  hostname: string,
-  options: LookupAllOptions,
-  callback: (err: NodeJS.ErrnoException | null, addresses: LookupAddress[]) => void,
-) => void;
-
-const systemResolver: Resolver = (hostname, options, callback) => dnsLookup(hostname, options, callback);
-
-/** Whether a hop of this mode may connect to `ip`, which `hostname` resolved to. */
-export function addressAllowed(
-  mode: HopMode,
-  privateHosts: PrivateHosts | null,
-  hostname: string,
-  ip: string,
-): boolean {
-  if (mode === 'public' || !privateHosts) return !isPrivateAddress(ip);
-  if (privateHosts.allowsAddress(hostname, ip)) return true;
-  return mode === 'mixed' && !isPrivateAddress(ip);
+  // A name is decided by the DNS lookup, except the port of a `name:port` entry, which the lookup cannot see.
+  const ports = privateHosts.namePorts(host);
+  if (ports !== null && ports !== 'any' && !ports.includes(port))
+    return refuse('port_not_allowed', 'port', host);
+  return url;
 }
 
 /**
- * The socket's DNS lookup with the address check inside, so the IP that is validated is exactly the IP that is
- * connected to (no DNS-rebinding window). One disallowed address blocks the whole answer.
+ * The URL-level rules of the fetch, synchronously, for early answers at save time. Throws the lasting HttpError the
+ * fetch would throw for the address as written; a name is only refused when it can never load (the DNS answer
+ * decides the rest).
  */
-export function guardedLookup(
-  mode: HopMode,
-  privateHosts: PrivateHosts | null,
-  resolve: Resolver = systemResolver,
-): LookupFunction {
-  return (hostname, options, callback) => {
-    resolve(hostname, { ...options, all: true }, (err, list) => {
-      if (err) return callback(err, '', 0);
-      if (list.length === 0 || list.some((a) => !addressAllowed(mode, privateHosts, hostname, a.address))) {
-        return callback(Object.assign(new Error('Blocked address'), { code: 'EBLOCKED' }), '', 0);
-      }
-      if (options.all) return callback(null, list);
-      callback(null, list[0]!.address, list[0]!.family);
-    });
-  };
+export function checkUrl(raw: string, privateHosts: PrivateHosts | null = null): URL {
+  const checked = urlRefusal(raw, privateHosts);
+  if (checked instanceof URL) return checked;
+  throw toHttpError(checked, {
+    privateHosts: privateHosts !== null,
+    method: 'GET',
+    maxBytes: MAX_BYTES,
+    hop: 0,
+    credentials: [],
+  });
 }
 
-const guardedAgent = new Agent({ connect: { lookup: guardedLookup('public', null) } });
-/** One pair of agents per policy object (one per server; tests build several). */
-const policyAgents = new WeakMap<PrivateHosts, { mixed: Agent; lan: Agent }>();
+/** What `toHttpError` knows about the request beyond the error itself. */
+export interface FailureContext {
+  /** Whether the operator's list was passed: the refusals then say the host is not covered by it. */
+  privateHosts: boolean;
+  /** From the layer's own call: the package's `redirect_rejected` does not say why. */
+  method: 'GET' | 'POST';
+  maxBytes: number;
+  /** The last hop that passed the URL checks, counted in `beforeHop`: a provider error carries no hop. */
+  hop: number;
+  credentials: readonly Credential[];
+}
 
-function dispatcherFor(mode: HopMode, privateHosts: PrivateHosts | null): Dispatcher {
-  if (mode === 'public' || !privateHosts) return guardedAgent;
-  let agents = policyAgents.get(privateHosts);
-  if (!agents) {
-    agents = {
-      mixed: new Agent({ connect: { lookup: guardedLookup('mixed', privateHosts) } }),
-      lan: new Agent({ connect: { lookup: guardedLookup('lan', privateHosts) } }),
-    };
-    policyAgents.set(privateHosts, agents);
+/**
+ * A failed request as the HttpError users and agents see. Lasting only for what an edit, a secret or a setting must
+ * fix: a URL refusal on the address as written, or a credential that cannot be used. Never a message, target or
+ * cause of the original error (they can describe the request); `SecretBindingError` embeds the full target URL.
+ */
+export function toHttpError(e: unknown, ctx: FailureContext): HttpError {
+  if (e instanceof HttpError) return e;
+  if (e instanceof SafeFetchError) {
+    const lasting = e.hop === 0 && e.phase === 'url';
+    const refuse = (message: string) => new HttpError(400, message, undefined, { lasting });
+    const notListed = URL_MESSAGES.notListed(e.host ?? '');
+    switch (e.code) {
+      case 'invalid_url':
+        // The package's three texts are patchbay's own ("Invalid URL", https only, credentials).
+        return refuse(e.message);
+      case 'plain_http_not_allowed':
+        return refuse(ctx.privateHosts ? notListed : URL_MESSAGES.httpOff);
+      case 'port_not_allowed':
+        return refuse(ctx.privateHosts ? notListed : URL_MESSAGES.portOff);
+      case 'blocked_address':
+        return refuse(ctx.privateHosts ? notListed : URL_MESSAGES.privateOff);
+      case 'redirect_rejected':
+        return new HttpError(502, ctx.method === 'POST' ? URL_MESSAGES.postRedirect : REDIRECT_REFUSED);
+      case 'too_many_redirects':
+        return new HttpError(502, 'Too many redirects');
+      case 'too_large':
+        return new HttpError(502, `Response larger than ${sizeLabel(ctx.maxBytes)}`);
+      case 'timeout':
+        return new HttpError(502, 'Request timed out');
+      case 'connect_failed':
+        return new HttpError(502, 'Request failed: could not connect');
+      default:
+        return new HttpError(502, 'Request failed');
+    }
   }
-  return agents[mode];
+  // By code, as the package recommends: a second copy of its classes would fail `instanceof`.
+  if (isSecretError(e)) {
+    switch (e.code) {
+      case 'SECRET_BINDING_MISMATCH': {
+        // The first hop is the address the user wrote: lasting. Later hops are the upstream's choice: transient.
+        if (ctx.hop === 0) return lastingError(400, CREDENTIAL_ERRORS.bound);
+        const label = ctx.credentials.find((c) => c.id === e.ref)?.label;
+        return new HttpError(
+          502,
+          label
+            ? `The API redirected to another address. Credentials are only sent to ${label}, so the request was stopped.`
+            : 'The API redirected to another address that its credentials are not bound to, so the request was stopped.',
+        );
+      }
+      case 'SECRET_UNREADABLE':
+        return lastingError(403, CREDENTIAL_ERRORS.undecryptable);
+      case 'SECRET_NOT_FOUND':
+        return lastingError(403, CREDENTIAL_ERRORS.unavailable);
+      case 'SECRETS_DISABLED':
+        return lastingError(403, CREDENTIAL_ERRORS.off);
+    }
+  }
+  return new HttpError(502, 'Request failed');
 }
-
-const sizeLabel = (bytes: number) =>
-  bytes >= 1024 * 1024 ? `${bytes / 1024 / 1024} MB` : `${Math.round(bytes / 1024)} KB`;
 
 async function readCapped(res: Response, limit: number): Promise<string> {
   const declared = Number(res.headers.get('content-length') ?? 0);
@@ -259,19 +236,19 @@ export async function fetchJson<T = unknown>(url: string, options: FetchJsonOpti
   }
 }
 
-/** A decrypted secret for one request. Never stored, logged, cached or passed to pipeline workers. */
+/**
+ * A secret for one request, as a provider the package calls on every hop: it checks the hop against the secret's
+ * binding and returns the value only for a hop inside it. `label` names the binding in redirect messages.
+ */
 export interface Credential {
   id: string;
   revision: number;
-  origin: string;
-  pathPrefix: string;
-  placement: SecretPlacement;
-  paramName: string | null;
-  value: string;
+  label: string;
+  provider: CredentialProvider;
 }
 
 export interface SafeFetchOptions {
-  /** Sent only on hops whose URL matches every credential's binding. */
+  /** Attached only to hops whose URL matches every credential's binding. */
   credentials?: Credential[];
   /**
    * The operator's ALLOW_PRIVATE_HOSTS, passed only for a dashboard that may use it (DashboardService decides).
@@ -287,183 +264,70 @@ export interface SafeFetchOptions {
   redirects?: number;
   /** A smaller body limit than the default 5 MB, for documents that are small by nature. */
   maxBytes?: number;
-  /** A shorter timeout than the default 10 s. */
+  /** A shorter limit than the default 10 s, for the whole request: every redirect hop and the body. */
   timeoutMs?: number;
   /** JSON values the response may hold (default: no limit beyond its size); counted before it is parsed. */
   maxValues?: number;
-  /** Test seams, see `UpstreamTestSeam`. */
-  test?: UpstreamTestSeam;
+  /** This module's own tests only: fake DNS answers. Services, config and request input never set it. */
+  dnsResolver?: DnsResolver;
 }
 
-/**
- * Tests only, never read from the environment: `dispatcher` routes requests to a local server (production always
- * uses the guarded agents, so its DNS-level address check always applies; the URL-level checks run either way), and
- * `timeoutMs` shortens the request timeout.
- */
-export interface UpstreamTestSeam {
-  dispatcher?: Dispatcher;
-  timeoutMs?: number;
+export interface FetchedText {
+  text: string;
+  /** The media type without parameters, lowercased ("application/rss+xml"); "" when the server sent none. */
+  contentType: string;
+  /** The address the body came from, after redirects: relative links in it resolve against this. */
+  url: string;
 }
 
-const REDACTED = '[redacted]';
-
-/** Significant digits shorter than this are too common to treat a number as an echo of a digits-only value. */
-const MIN_NEEDLE = 8;
-
-/**
- * Base64 and base64url of a value as it appears inside a longer encoded string, for each of the three byte
- * alignments: only the characters that depend on the value's bytes alone. This also finds `user:value` in a Basic
- * authorization header an API echoes.
- */
-function base64Cores(value: string): string[] {
-  const bytes = Buffer.from(value, 'utf8');
-  return [0, 1, 2].flatMap((pad) => {
-    const encoded = Buffer.concat([Buffer.alloc(pad), bytes]).toString('base64');
-    const core = encoded.slice(Math.ceil((8 * pad) / 6), Math.floor((8 * (pad + bytes.length)) / 6));
-    return [core, core.replace(/\+/g, '-').replace(/\//g, '_')];
-  });
+interface Outbound {
+  init: RequestInit;
+  method: 'GET' | 'POST';
+  credentials: readonly Credential[];
+  privateHosts: PrivateHosts | null;
+  maxBytes: number;
+  redirects?: number | undefined;
+  timeoutMs?: number | undefined;
+  dnsResolver?: DnsResolver | undefined;
 }
 
-interface Matcher {
-  /** Lowercased strings whose presence in a normalised candidate means an echo. */
-  needles: string[];
-  /** The value as is and in the two common URL encodings, matched without case, for a readable partial redaction. */
-  spans: RegExp;
-}
-
-function matcher(values: string[]): Matcher {
-  const needles = values.flatMap((v) => {
-    const significant = /^\d+$/.test(v) ? v.replace(/^0+/, '') : '';
-    return [v, ...base64Cores(v), ...(significant.length >= MIN_NEEDLE ? [significant] : [])];
-  });
-  const spans = values
-    .flatMap((v) => [v, encodeURIComponent(v), new URLSearchParams({ v }).toString().slice(2)])
-    // Longest first, so a shorter form never splits a longer one.
-    .sort((a, b) => b.length - a.length)
-    .map((f) => f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  return {
-    needles: [...new Set(needles.map((n) => n.toLowerCase()))].filter((n) => n.length > 0),
-    spans: new RegExp(spans.join('|'), 'gi'),
-  };
-}
-
-/** Decodes every run of %XX, leaving malformed escapes as they are; invalid UTF-8 becomes U+FFFD. */
-function percentDecode(s: string): string {
-  return s.replace(/(?:%[0-9a-fA-F]{2})+/g, (run) =>
-    Buffer.from(run.match(/%[0-9a-fA-F]{2}/g)!.map((h) => Number.parseInt(h.slice(1), 16))).toString('utf8'),
-  );
-}
-
-/**
- * The spellings a string may hide a value in, lowercased: as is, with JSON escapes undone, and percent-decoded
- * repeatedly (double encoding) with and without "+" as a space.
- */
-function candidates(s: string): string[] {
-  if (!/[%\\+]/.test(s)) return [s.toLowerCase()];
-  const out = new Set([s]);
-  const unescaped = s
-    .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)))
-    .replace(/\\\//g, '/');
-  out.add(unescaped);
-  for (const start of [unescaped, unescaped.replace(/\+/g, ' ')]) {
-    let current = start;
-    out.add(current);
-    for (let i = 0; i < 4; i++) {
-      const next = percentDecode(current);
-      if (next === current) break;
-      out.add(next);
-      current = next;
+/** One request through the guard: the 2xx body as text, or an HttpError whose message is sanitized. */
+async function fetchText(raw: string, request: Outbound): Promise<FetchedText> {
+  let hops = 0;
+  let finalUrl = raw;
+  try {
+    const response = await safeFetch(raw, request.init, {
+      privateHosts: request.privateHosts,
+      credentials: request.credentials.map((c) => c.provider),
+      // Called once per hop, before its credentials: the copy never carries a query secret.
+      beforeHop: async (url) => {
+        hops += 1;
+        finalUrl = url.href;
+      },
+      maxBytes: request.maxBytes,
+      userAgent: USER_AGENT,
+      ...(request.redirects !== undefined ? { maxRedirects: request.redirects } : {}),
+      ...(request.timeoutMs !== undefined ? { timeoutMs: request.timeoutMs } : {}),
+      ...(request.dnsResolver ? { dnsResolver: request.dnsResolver } : {}),
+    });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      throw new HttpError(502, `Upstream responded ${response.status}`);
     }
+    const text = await response.text();
+    const contentType = (response.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
+    return { text, contentType, url: finalUrl };
+  } catch (e) {
+    const err = toHttpError(e, {
+      privateHosts: request.privateHosts !== null,
+      method: request.method,
+      maxBytes: request.maxBytes,
+      hop: Math.max(0, hops - 1),
+      credentials: request.credentials,
+    });
+    // The last guard: patchbay no longer holds the values, the vault remembers every one it handed out.
+    throw new HttpError(err.status, sanitize(err.message), undefined, { lasting: err.lasting });
   }
-  return [...out].map((c) => c.toLowerCase());
-}
-
-function contains(m: Matcher, s: string): boolean {
-  return candidates(s).some((c) => m.needles.some((n) => c.includes(n)));
-}
-
-/**
- * Removes a value from a string: the plain spellings are replaced in place so the rest stays readable; if any other
- * spelling is still found (another encoding, base64, escapes), the whole string is replaced.
- */
-function scrub(m: Matcher, s: string): string {
-  if (!contains(m, s)) return s;
-  const partial = s.replace(m.spans, REDACTED);
-  return contains(m, partial) ? REDACTED : partial;
-}
-
-/** Last guard for messages from a credentialed request: no known spelling of a value survives. */
-export function redact(text: string, values: string[]): string {
-  return scrub(matcher(values), text);
-}
-
-/**
- * Replaces echoed secrets in parsed JSON (some APIs reflect credentials in /whoami answers, error payloads or
- * request dumps). Parsed strings are matched after undoing JSON escapes and URL encodings, without case, and
- * against base64 of the value. What is not caught: a partial echo (the last four characters, say) and any other
- * transformation (hashing, hex, splitting across fields).
- */
-export function redactJson(value: unknown, values: string[]): unknown {
-  const m = matcher(values);
-  const walk = (v: unknown): unknown => {
-    if (typeof v === 'string') return scrub(m, v);
-    if (typeof v === 'number' || typeof v === 'bigint') return contains(m, String(v)) ? REDACTED : v;
-    if (Array.isArray(v)) return v.map(walk);
-    if (v && typeof v === 'object') {
-      return Object.fromEntries(Object.entries(v).map(([k, x]) => [scrub(m, k), walk(x)]));
-    }
-    return v;
-  };
-  return walk(value);
-}
-
-/** The request for one hop: a copy of the URL (plus a query secret) and the headers. The document URL is untouched. */
-function attach(url: URL, credentials: Credential[], accept: string, json = false) {
-  const headers: Record<string, string> = { accept, 'user-agent': USER_AGENT };
-  let search = url.search;
-  for (const c of credentials) {
-    if (c.placement === 'bearer') headers.authorization = `Bearer ${c.value}`;
-    else if (c.placement === 'header') headers[c.paramName!.toLowerCase()] = c.value;
-    else {
-      // Appended as text, so the document's own query string keeps its exact encoding.
-      const pair = `${encodeURIComponent(c.paramName!)}=${encodeURIComponent(c.value)}`;
-      search = search ? `${search}&${pair}` : `?${pair}`;
-    }
-  }
-  // Last: a secret can never be named Content-Type (secretParamIssue reserves it), and ours must win regardless.
-  if (json) headers['content-type'] = 'application/json';
-  const target = new URL(url.href);
-  target.search = search;
-  return { target, headers };
-}
-
-/**
- * A redirect that keeps the query string (an added trailing slash, say) brings back the query secret we sent. That
- * parameter is removed so the secret can be attached again; only when its value is exactly the secret's, so a
- * redirect that sets the parameter to anything else still fails the binding check. Other parameters keep their
- * exact encoding.
- */
-function withoutOwnQuerySecrets(url: URL, credentials: Credential[]): URL {
-  const own = credentials.filter((c) => c.placement === 'query' && c.paramName);
-  if (own.length === 0 || !url.search) return url;
-  const decode = (s: string) => {
-    try {
-      return decodeURIComponent(s.replace(/\+/g, ' '));
-    } catch {
-      return s;
-    }
-  };
-  const pairs = url.search.slice(1).split('&');
-  const kept = pairs.filter((pair) => {
-    const eq = pair.indexOf('=');
-    const name = decode(eq < 0 ? pair : pair.slice(0, eq)).toLowerCase();
-    const value = eq < 0 ? '' : decode(pair.slice(eq + 1));
-    return !own.some((c) => c.paramName!.toLowerCase() === name && c.value === value);
-  });
-  if (kept.length === pairs.length) return url;
-  const next = new URL(url.href);
-  next.search = kept.length ? `?${kept.join('&')}` : '';
-  return next;
 }
 
 function parseJson(text: string, maxValues = Number.POSITIVE_INFINITY): unknown {
@@ -479,30 +343,27 @@ function parseJson(text: string, maxValues = Number.POSITIVE_INFINITY): unknown 
   }
 }
 
-/** Fetches JSON from an untrusted, user-supplied URL with SSRF protection, optionally with credentials. */
+/**
+ * Fetches JSON from an untrusted, user-supplied URL with SSRF protection, optionally with credentials. Echoes of a
+ * credential in the body are redacted by the package before the body reaches this module.
+ */
 export async function safeFetchJson(raw: string, options: SafeFetchOptions = {}): Promise<unknown> {
-  const credentials = options.credentials ?? [];
-  if (credentials.length === 0)
-    return parseJson((await fetchHops(raw, [], options, 'application/json')).text, options.maxValues);
-  const values = credentials.map((c) => c.value);
-  try {
-    return redactJson(
-      parseJson((await fetchHops(raw, credentials, options, 'application/json')).text, options.maxValues),
-      values,
-    );
-  } catch (e) {
-    // New errors without a cause: nothing that might hold request options reaches a logger.
-    const err = e instanceof HttpError ? e : new HttpError(502, 'Request failed');
-    throw new HttpError(err.status, redact(err.message, values), undefined, { lasting: err.lasting });
-  }
-}
-
-export interface FetchedText {
-  text: string;
-  /** The media type without parameters, lowercased ("application/rss+xml"); "" when the server sent none. */
-  contentType: string;
-  /** The address the body came from, after redirects: relative links in it resolve against this. */
-  url: string;
+  const method = options.method ?? 'GET';
+  const headers: Record<string, string> = { accept: 'application/json' };
+  // Only a body gets a content type: an empty POST and a GET are sent exactly as before.
+  const body = method === 'POST' && options.body !== undefined ? JSON.stringify(options.body) : undefined;
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  const { text } = await fetchText(raw, {
+    init: { method, headers, ...(body !== undefined ? { body } : {}) },
+    method,
+    credentials: options.credentials ?? [],
+    privateHosts: options.privateHosts ?? null,
+    maxBytes: options.maxBytes ?? MAX_BYTES,
+    redirects: options.redirects,
+    timeoutMs: options.timeoutMs,
+    dnsResolver: options.dnsResolver,
+  });
+  return parseJson(text, options.maxValues);
 }
 
 /**
@@ -511,81 +372,20 @@ export interface FetchedText {
  */
 export async function safeFetchText(
   raw: string,
-  options: { accept: string; test?: UpstreamTestSeam | undefined; privateHosts?: PrivateHosts | null },
+  options: {
+    accept: string;
+    privateHosts?: PrivateHosts | null;
+    timeoutMs?: number;
+    dnsResolver?: DnsResolver;
+  },
 ): Promise<FetchedText> {
-  return fetchHops(
-    raw,
-    [],
-    { ...(options.test ? { test: options.test } : {}), privateHosts: options.privateHosts ?? null },
-    options.accept,
-  );
-}
-
-async function fetchHops(
-  raw: string,
-  credentials: Credential[],
-  options: SafeFetchOptions,
-  accept: string,
-): Promise<FetchedText> {
-  const redirects = options.redirects ?? 3;
-  const privateHosts = options.privateHosts ?? null;
-  const post = options.method === 'POST';
-  // Serialised once for every hop; the schema bounded its size and nesting when the source was saved.
-  const payload = post && options.body !== undefined ? JSON.stringify(options.body) : undefined;
-  let { url, mode } = checkUrl(raw, privateHosts);
-  for (let hop = 0; hop <= redirects; hop++) {
-    for (const c of credentials) {
-      if (bindingMatches(c, url.href).ok) continue;
-      // Not retried without credentials either: an anonymous request to wherever the API pointed is not what the
-      // user configured.
-      // The first hop is the address the user wrote: lasting. Later hops are the upstream's choice: transient.
-      if (hop === 0) throw lastingError(400, 'Credentials for this source are bound to another address.');
-      throw new HttpError(
-        502,
-        `The API redirected to another address. Credentials are only sent to ${bindingLabel(c)}, so the request was stopped.`,
-      );
-    }
-    const { target, headers } = attach(url, credentials, accept, payload !== undefined);
-    const res = await undiciFetch(target, {
-      redirect: 'manual',
-      // A GET keeps exactly the options it had before POST existed.
-      ...(post ? { method: 'POST', ...(payload !== undefined ? { body: payload } : {}) } : {}),
-      dispatcher: options.test?.dispatcher ?? dispatcherFor(mode, privateHosts),
-      headers,
-      signal: AbortSignal.timeout(options.test?.timeoutMs ?? options.timeoutMs ?? TIMEOUT_MS),
-    }).catch((e: unknown) => {
-      const cause = (e as { cause?: { code?: string } }).cause;
-      // A DNS answer, which can change without any edit: transient, on every hop.
-      if (cause?.code === 'EBLOCKED')
-        throw new HttpError(
-          400,
-          mode === 'public' ? URL_MESSAGES.privateOff : URL_MESSAGES.notListed(url.hostname),
-        );
-      // Client errors can describe the request; with credentials, say only what kind of failure it was.
-      if (credentials.length) {
-        throw new HttpError(
-          502,
-          (e as Error)?.name === 'TimeoutError' ? 'Request timed out' : 'Request failed',
-        );
-      }
-      throw new HttpError(502, `Request failed: ${e instanceof Error ? e.message : String(e)}`);
-    });
-    if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
-      await res.body?.cancel().catch(() => {});
-      if (post) throw new HttpError(502, URL_MESSAGES.postRedirect);
-      // Resolved against the document's URL, never against the request URL that carried a query secret.
-      const next = redirectTarget(url, res.headers.get('location')!, privateHosts);
-      url = withoutOwnQuerySecrets(next.url, credentials);
-      mode = next.mode;
-      continue;
-    }
-    if (!res.ok) {
-      await res.body?.cancel().catch(() => {});
-      throw new HttpError(502, `Upstream responded ${res.status}`);
-    }
-    const text = await readCapped(res as unknown as Response, options.maxBytes ?? MAX_BYTES);
-    const contentType = (res.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
-    return { text, contentType, url: url.href };
-  }
-  throw new HttpError(502, 'Too many redirects');
+  return fetchText(raw, {
+    init: { method: 'GET', headers: { accept: options.accept } },
+    method: 'GET',
+    credentials: [],
+    privateHosts: options.privateHosts ?? null,
+    maxBytes: MAX_BYTES,
+    timeoutMs: options.timeoutMs,
+    dnsResolver: options.dnsResolver,
+  });
 }

@@ -189,7 +189,7 @@ class Env {
       PRIVATE_HOSTS_FOR: 'everyone',
       ...env,
     });
-    this.deps = await createDeps(config, { upstreamTest: { timeoutMs: 500 } });
+    this.deps = await createDeps(config, { upstreamTimeoutMs: 500 });
     // Tests write far faster than people; the budgets are covered elsewhere.
     const generous = () => new RateLimiter(100_000, 100_000);
     this.app = createApp({
@@ -578,14 +578,14 @@ describe('fetching with secrets', () => {
     expect(sent[0]!.url).toBe(`/v1/whoami?city=Oslo%20Center&x=a+b&api_key=${query}`);
     const row = result.table.rows[0];
     expect(row.account).toMatch(/^acct-[0-9a-f]{8}$/);
-    expect(row.echoAuth).toBe('Bearer [redacted]');
-    expect(row.echoKey).toBe('[redacted]');
-    expect(row.echoUrl).toBe('/v1/whoami?city=Oslo%20Center&x=a+b&api_key=[redacted]');
-    expect(row.numeric).toBe('[redacted]');
+    expect(row.echoAuth).toBe('Bearer [REDACTED]');
+    expect(row.echoKey).toBe('[REDACTED]');
+    expect(row.echoUrl).toBe('/v1/whoami?city=Oslo%20Center&x=a+b&api_key=[REDACTED]');
+    expect(row.numeric).toBe('[REDACTED]');
     bearer.assertAbsent(result);
     header.assertAbsent(result);
     expect(JSON.stringify(result)).not.toContain(query);
-    expect(Object.keys(row).some((k) => k.startsWith('key:') && k.includes('[redacted]'))).toBe(true);
+    expect(Object.keys(row).some((k) => k.startsWith('key:') && k.includes('[REDACTED]'))).toBe(true);
     // The document holds ids only.
     const doc = await env.call(`/api/dashboards/${dash}`, { cookie });
     expect(doc.json.doc.datasets[0].source.secrets).toEqual([b.id, h.id, q.id]);
@@ -1896,7 +1896,7 @@ describe('canary', () => {
       }
       const joined = (await c.call(`/api/dashboards/${dash}/data/orders-joined`, { cookie: owner })).json;
       expect(joined.table.rows).toHaveLength(2);
-      expect(joined.table.rows[0].echoAuth).toContain('[redacted]');
+      expect(joined.table.rows[0].echoAuth).toContain('[REDACTED]');
       await c.call(`/api/dashboards/${dash}/preview`, {
         cookie: owner,
         body: { dataset: { source: datasets[0]!.source } },
@@ -1912,7 +1912,7 @@ describe('canary', () => {
           body: { dataset: joinDraft, ...(editing ? { editing } : {}) },
         });
         expect(draft.status).toBe(200);
-        expect(draft.json.result.table.rows[0].echoAuth).toContain('[redacted]');
+        expect(draft.json.result.table.rows[0].echoAuth).toContain('[REDACTED]');
       }
       await c.call(`/api/dashboards/${dash}/preview`, {
         cookie: owner,
@@ -2062,7 +2062,7 @@ describe('canary', () => {
       const ownerAgain = await rotated.login('canary-owner@example.com');
       const afterRotation = await rotated.data(dash, 'bq', ownerAgain);
       expect(afterRotation.error).toBeUndefined();
-      expect(afterRotation.table.rows[0].echoAuth).toBe('Bearer [redacted]');
+      expect(afterRotation.table.rows[0].echoAuth).toBe('Bearer [REDACTED]');
       await rotated.data(dash, 'bq');
       await rotated.close(false);
       envs.length = 0;
@@ -2107,7 +2107,7 @@ describe('canary', () => {
       expect(everything.length).toBeGreaterThan(200);
       const corpus = everything.join('\n');
       for (const expected of [
-        'Bearer [redacted]',
+        'Bearer [REDACTED]',
         'Upstream responded 401',
         'The API redirected to another address',
         'Request timed out',

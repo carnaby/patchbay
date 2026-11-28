@@ -44,7 +44,6 @@ import { memoryGuard } from './util/memory-pressure.ts';
 import { OutboundLimiter } from './util/outbound.ts';
 import { RateLimiter } from './util/rate-limit.ts';
 import { runAsClient } from './util/request-context.ts';
-import type { UpstreamTestSeam } from './util/safe-fetch.ts';
 
 export const ROBOTS_TXT = [
   'User-agent: *',
@@ -60,8 +59,8 @@ export const ROBOTS_TXT = [
 
 /** Test seams that cannot be set from the environment. */
 export interface DepsOverrides {
-  /** Routes HTTP data sources to a local test server; see `UpstreamTestSeam`. */
-  upstreamTest?: UpstreamTestSeam;
+  /** A shorter limit for every request to an HTTP or feed source, so a test of a slow upstream stays fast. */
+  upstreamTimeoutMs?: number;
 }
 
 export async function createDeps(config: Config, overrides: DepsOverrides = {}): Promise<Deps> {
@@ -101,7 +100,7 @@ export async function createDeps(config: Config, overrides: DepsOverrides = {}):
     offline: config.offline,
     cacheBytes: config.dataCacheBytes,
     maxSourceCells: config.uploadMaxCells,
-    ...(overrides.upstreamTest ? { upstreamTest: overrides.upstreamTest } : {}),
+    ...(overrides.upstreamTimeoutMs !== undefined ? { upstreamTimeoutMs: overrides.upstreamTimeoutMs } : {}),
   });
   const hub = new LiveHub(data, async (id) => {
     const meta = await store.readMeta(id);

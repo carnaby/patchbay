@@ -3,12 +3,14 @@
  * MCP server call into this class, so there is exactly one place that decides
  * who may see or change what.
  */
+import { staticHttpCredential } from '@carnaby/vault';
 import {
   type Actor,
   applyOps,
   BindError,
   BindingError,
   bindDataset,
+  bindingLabel,
   bindingMatches,
   bindingMismatchMessage,
   CONFIRM_PUBLIC_SECRETS,
@@ -1731,14 +1733,23 @@ export class DashboardService {
     }
     if (placementConflict(found.map((u) => u.info))) throw lastingError(403, CREDENTIAL_ERRORS.conflict);
     for (const u of found) this.secrets.markUsed(u.info);
+    // The decrypted value rides in a provider that checks the binding again on every hop, so a redirect never
+    // carries it outside the binding. Interim: a vault resolver that decrypts per hop is to replace it.
     return found.map((u) => ({
       id: u.info.id,
       revision: u.revision,
-      origin: u.info.origin,
-      pathPrefix: u.info.pathPrefix,
-      placement: u.info.placement,
-      paramName: u.info.paramName,
-      value: u.value!,
+      label: bindingLabel(u.info),
+      provider: staticHttpCredential({
+        ref: u.info.id,
+        value: u.value!,
+        binding: {
+          kind: 'http',
+          origin: u.info.origin,
+          pathPrefix: u.info.pathPrefix,
+          placement: u.info.placement,
+          paramName: u.info.paramName,
+        },
+      }),
     }));
   }
 

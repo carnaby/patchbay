@@ -511,7 +511,7 @@ afterEach(() => {
 });
 
 describe('FeedService', () => {
-  const service = () => new FeedService({ offline: false, test: { timeoutMs: 2000 } });
+  const service = () => new FeedService({ offline: false, timeoutMs: 2000 });
 
   it('finds the feed behind a page, then asks the feed directly', async () => {
     const feeds = service();
@@ -585,13 +585,13 @@ describe('FeedService', () => {
   it('keeps the SSRF guard on the page and on the discovered feed', async () => {
     // The address as written needs an edit; one the page announces is the page's choice, which may change.
     await expect(service().load('http://10.255.255.1/feed.xml', lan)).rejects.toMatchObject({
-      message: expect.stringMatching(/private|local|not allowed/i),
+      message: URL_MESSAGES.notListed('10.255.255.1'),
       lasting: true,
     });
     const feeds = service();
     for (let i = 0; i < 2; i++) {
       await expect(feeds.load(`${base}/private`, lan)).rejects.toMatchObject({
-        message: expect.stringMatching(/private|local|not allowed/i),
+        message: URL_MESSAGES.notListed('10.255.255.1'),
         lasting: false,
       });
     }
@@ -601,7 +601,7 @@ describe('FeedService', () => {
   it("goes through the outbound limiter, and does not remember the limiter's refusal as a failure", async () => {
     const feeds = new FeedService({
       offline: false,
-      test: { timeoutMs: 2000 },
+      timeoutMs: 2000,
       outbound: new OutboundLimiter({ perHostPerMinute: 2 }),
     });
     // Discovery takes two requests to the host: the page and its feed. That is the host's budget.
