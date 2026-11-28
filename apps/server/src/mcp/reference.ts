@@ -126,7 +126,7 @@ ${addressesLine(network)}
 Some APIs need a key. The user saves keys under Settings → Secrets; you can list them (list_secrets) but never read,
 create or change them.
 - Add secrets: ["<id>"] to an http source. The URL must start with the secret's origin and pathPrefix, or the save
-  fails. At most ${MAX_SECRETS_PER_SOURCE} per source. The secret decides how it is sent (header or query parameter); a secret cannot use Authorization, Cookie or Sec-* as a header name (the user picks the Bearer placement for Authorization).
+  fails. At most ${MAX_SECRETS_PER_SOURCE} per source. The secret decides how it is sent (header or query parameter); a secret cannot use Authorization, Cookie, Sec-* or other connection headers as a header name (the user picks the Bearer placement for Authorization).
 - Never put keys or tokens into a URL, a dataset name or a text widget. If an API needs a key the user has not saved,
   ask them to add it at ${publicUrl}/settings#secrets, then continue.
 - A public dashboard that uses secrets is read-only for you: every change to it (datasets, steps, widgets, restoring

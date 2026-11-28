@@ -6,17 +6,11 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
 
 ## [Unreleased]
 
-### Upgrade notes
-
-- Stored secrets are removed by this update: they now use a new encryption format. After upgrading, create each secret
-  again in **Secrets** and pick it in the datasets that used it; until then those datasets show _Credentials for this
-  source are not available._
-- Node.js 24 or newer is required (the Docker image already uses it).
-
 ### Changed
 
-- **Stored secrets are removed by this update** (new encryption format; see Upgrade notes): enter them again under
-  Settings, Secrets.
+- **Stored secrets are removed by this update: they now use a new encryption format. After upgrading, create each
+  secret again in Secrets and pick it in the datasets that used it; until then those datasets show _Credentials for
+  this source are not available._**
 - Fetching URLs for http and feed sources and sealing secrets now use the shared `@carnaby/safe-fetch` and
   `@carnaby/vault` packages. Behaviour that follows from it:
   - The request timeout covers the whole request including redirects (10 s by default), and a request that runs out
