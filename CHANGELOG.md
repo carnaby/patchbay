@@ -6,6 +6,8 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
 
 ## [Unreleased]
 
+## [0.3.6] - 2026-11-28
+
 ### Added
 
 - Presentation mode scales the whole dashboard to the screen: laid out as on a 1280 px wide monitor, about 150 % on a
@@ -390,7 +392,8 @@ The server was reviewed adversarially before release, and every finding has a re
 - Hostile feeds are parsed in linear time off the main thread; snapshot drawing is bounded per render.
 - `URL_SOURCES=signed-in` keeps strangers from making a public instance fetch arbitrary addresses.
 
-[Unreleased]: https://github.com/carnaby/patchbay/compare/v0.3.5...HEAD
+[Unreleased]: https://github.com/carnaby/patchbay/compare/v0.3.6...HEAD
+[0.3.6]: https://github.com/carnaby/patchbay/compare/v0.3.5...v0.3.6
 [0.3.5]: https://github.com/carnaby/patchbay/compare/v0.3.4...v0.3.5
 [0.3.4]: https://github.com/carnaby/patchbay/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/carnaby/patchbay/compare/v0.3.2...v0.3.3
