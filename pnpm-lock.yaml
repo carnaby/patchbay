@@ -4,6 +4,9 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+overrides:
+  '@carnaby/safe-fetch': file:C:/Users/dodus/work/kit/.packs/carnaby-safe-fetch-0.0.0.tgz
+
 patchedDependencies:
   echarts@6.1.0:
     hash: fb0bc1d77d1dea4ef7e38f44b42aa25809ef6f9a5014cd75aea1bb287604371f
@@ -28,6 +31,12 @@ importers:
 
   apps/server:
     dependencies:
+      '@carnaby/safe-fetch':
+        specifier: file:C:/Users/dodus/work/kit/.packs/carnaby-safe-fetch-0.0.0.tgz
+        version: file:../../../kit/.packs/carnaby-safe-fetch-0.0.0.tgz
+      '@carnaby/vault':
+        specifier: file:C:/Users/dodus/work/kit/.packs/carnaby-vault-0.0.0.tgz
+        version: file:../../../kit/.packs/carnaby-vault-0.0.0.tgz
       '@hono/node-server':
         specifier: ^2.1.11
         version: 2.1.11(hono@4.13.23)
@@ -141,6 +150,9 @@ importers:
 
   packages/core:
     dependencies:
+      '@carnaby/vault':
+        specifier: file:C:/Users/dodus/work/kit/.packs/carnaby-vault-0.0.0.tgz
+        version: file:../../../kit/.packs/carnaby-vault-0.0.0.tgz
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -211,6 +223,16 @@ packages:
     engines: {node: '>=14.21.3'}
     cpu: [x64]
     os: [win32]
+
+  '@carnaby/safe-fetch@file:../../../kit/.packs/carnaby-safe-fetch-0.0.0.tgz':
+    resolution: {integrity: sha512-oJZS9GRe1/+YPwxlGVJYQuvs018kpQQjq1Z90Yg6EljOum3OiZ6J90Ev2Wii5vKsS/7GIPYLOw8Vv/ARYTyddA==, tarball: file:../../../kit/.packs/carnaby-safe-fetch-0.0.0.tgz}
+    version: 0.0.0
+    engines: {node: '>=24'}
+
+  '@carnaby/vault@file:../../../kit/.packs/carnaby-vault-0.0.0.tgz':
+    resolution: {integrity: sha512-eEnlOnnQ8B3LEcJAO/kdXHRItlF9SMs1uhJRb+z/nogukszFYcDNTPekkdUSuaQ5vaSAJ4AXpQfme7trf7mZfg==, tarball: file:../../../kit/.packs/carnaby-vault-0.0.0.tgz}
+    version: 0.0.0
+    engines: {node: '>=24'}
 
   '@emnapi/core@2.0.0-beta.2':
     resolution: {integrity: sha512-MzCVoWtcg4Pm2B3je5mMvYMvj3MmBKw+fU7vbsJc9/iT8ip6/eYIHo/Dsm/mr+wsHB6SEyJDuxB09Yy6r/8+4A==}
@@ -1530,6 +1552,14 @@ snapshots:
 
   '@biomejs/cli-win32-x64@2.6.9':
     optional: true
+
+  '@carnaby/safe-fetch@file:../../../kit/.packs/carnaby-safe-fetch-0.0.0.tgz':
+    dependencies:
+      undici: 8.12.4
+
+  '@carnaby/vault@file:../../../kit/.packs/carnaby-vault-0.0.0.tgz':
+    dependencies:
+      '@carnaby/safe-fetch': file:../../../kit/.packs/carnaby-safe-fetch-0.0.0.tgz
 
   '@emnapi/core@2.0.0-beta.2':
     dependencies:

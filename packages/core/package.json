@@ -25,6 +25,7 @@
     "typecheck": "tsc -p ."
   },
   "dependencies": {
+    "@carnaby/vault": "file:C:/Users/dodus/work/kit/.packs/carnaby-vault-0.0.0.tgz",
     "zod": "^4.6.7"
   }
 }
