@@ -40,6 +40,7 @@ import { z } from 'zod';
 import { SCOPES } from '../auth/tokens.ts';
 import type { Deps } from '../context.ts';
 import { chargeSnapshot, snapshotGate } from '../render/gate.ts';
+import { cardSize, widgetDrawSize } from '../render/snapshot.ts';
 import type { Principal } from '../services/dashboards.ts';
 import { isStillLoading } from '../services/scope.ts';
 import { listTemplates } from '../services/templates.ts';
@@ -756,7 +757,7 @@ export function createMcp(deps: Deps) {
       {
         title: 'See the dashboard',
         description:
-          'Renders the dashboard (or one widget) to a PNG image so you can check what the user sees.',
+          'Renders the dashboard (or one widget, at its size on the dashboard) to a PNG image so you can check what the user sees.',
         inputSchema: z.object({
           dashboardId,
           widgetId: z.string().optional(),
@@ -784,6 +785,10 @@ export function createMcp(deps: Deps) {
           if (args.widgetId && needed.length === 0) return fail(`No widget "${args.widgetId}"`);
           const ids = new Set(needed.flatMap((w) => ('datasetId' in w ? [w.datasetId] : [])));
           const widget = needed[0];
+          // The widget as big as its card on the dashboard: fitting (status rows, labels) depends on the size, and the
+          // 640x360 default would fold rows the browser shows. Without a layout item the default stays.
+          const item = widget ? doc.layout.find((it) => it.i === widget.id) : undefined;
+          const size = item ? cardSize(item) : undefined;
           // Shares the REST endpoint's gate and per-client budget: snapshots from either side count against both.
           chargeSnapshot(deps.limits.snapshots, `user:${userId}`);
           const png = await snapshotGate.run(async (draw) => {
@@ -803,6 +808,7 @@ export function createMcp(deps: Deps) {
                     result: 'datasetId' in widget ? results.get(widget.datasetId) : undefined,
                     options: {
                       theme: args.theme,
+                      ...size,
                       entityColors: doc.colors,
                       parameters: values,
                       focus: focusedEntity(doc, widget, values),
@@ -834,6 +840,12 @@ export function createMcp(deps: Deps) {
                 ...(echo.viewUrl ? [`Link: ${echo.viewUrl}`] : []),
               ]
             : [];
+          // Logical px: the PNG is 1.5x that in device pixels. The size says what the widget was fitted to.
+          const at = widgetDrawSize(size ?? {});
+          const fitted = size && at.width === size.width && at.height === size.height;
+          const drawn = args.widgetId
+            ? `Drawn at ${at.width}×${at.height} px${fitted ? ", the widget's size on a 1280 px wide dashboard" : ''}.`
+            : 'Drawn 1280 px wide.';
           const lines = [
             ...(problems.length ? [`Data problems: ${problems.join('; ')}`] : []),
             ...(warnings.length ? [`Data warnings: ${warnings.join('; ')}`] : []),
@@ -845,6 +857,7 @@ export function createMcp(deps: Deps) {
                 type: 'text',
                 text: [
                   lines.length ? lines.join('\n') : `Rendered ${needed.length} widget(s).`,
+                  drawn,
                   ...view,
                   ...(unknown ? [unknown] : []),
                 ].join('\n'),

@@ -37,7 +37,7 @@ Workflow that works well:
 1. list_connectors (public APIs) or upload_data (the user's own CSV/JSON).
 2. preview_data to see real columns, a profile and suggested widgets before saving anything.
 3. create_dashboard, then apply_operations with addDataset + addWidget ops (batch them). Use dryRun: true when unsure.
-4. render_snapshot and look at the image. Fix what looks wrong (empty charts, unreadable labels, wrong scale).
+4. render_snapshot and look at the image (with widgetId one widget, drawn at its dashboard size). Fix what looks wrong (empty charts, unreadable labels, wrong scale).
 5. Give the user the dashboard URL.
 
 Rules: every write creates a new version the user can roll back (list_versions / restore_version), and the user
