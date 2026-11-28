@@ -38,7 +38,8 @@ export function urlPort(url: URL): number {
  * Whether a canonical entry carries a port: "name:port", "1.2.3.4:port" or "[v6]:port". A bare IPv6 address has
  * colons but never brackets, so it does not count.
  */
-const hasPort = (entry: string): boolean => /^[^:]+:\d+$/.test(entry) || /^\[[^\]]+\]:\d+$/.test(entry);
+export const hasPort = (entry: string): boolean =>
+  /^[^:]+:\d+$/.test(entry) || /^\[[^\]]+\]:\d+$/.test(entry);
 
 /** Startup log lines: what is open and to whom, and a warning when the setting is wide or does nothing. */
 export function privateHostsNotice(

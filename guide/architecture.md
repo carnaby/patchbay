@@ -217,8 +217,9 @@ tables, the owner and the row cap), so a burst of viewers costs one run of the c
 - **Secrets for HTTP sources.** A dataset holds only secret ids;
   `DataService` asks `DashboardService.credentialsFor` for the values, resolved against the **dashboard owner's**
   secrets (never the viewer's, the editor's or the agent's), and gets an `HttpError` with a generic message when they
-  cannot be used. A dataset whose secrets cannot all be resolved is never fetched without them. `safeFetchJson` keeps
-  every SSRF rule, checks each secret's origin and path-prefix binding on every hop (a redirect elsewhere stops the
+  cannot be used. A dataset whose secrets cannot all be resolved is never fetched without them. `safeFetchJson` (a thin layer in
+  `util/safe-fetch.ts` over `@carnaby/safe-fetch`) keeps every SSRF rule, checks each secret's origin and path-prefix
+  binding on every hop (a redirect elsewhere stops the
   request), adds the header or query parameter to that hop only, and redacts echoed values from the parsed JSON.
   Errors quote the document's URL, never the request. The HTTP cache key includes the owner, secret id and revision,
   so a public dataset never gets a secret-backed response, two users never share one, and replacing a value
@@ -246,7 +247,8 @@ tables, the owner and the row cap), so a burst of viewers costs one run of the c
   the other items in the chart and map options, so the browser and the snapshot renderer draw the same thing. A select
   may take its choices from a column of a dataset that uses no filter: the server reads them through a scope before it
   checks a value, and refuses every value but All when they cannot be read.
-- **Private hosts.** `ALLOW_PRIVATE_HOSTS` is parsed once (`util/private-hosts.ts`) into a policy object. There is no
+- **Private hosts.** `ALLOW_PRIVATE_HOSTS` is parsed once by `@carnaby/safe-fetch` (through `util/private-hosts.ts`, which keeps
+  patchbay's policy and startup notice) into a policy object. An entry may name a port (`media-app:3000`). There is no
   global: `DashboardService.assertMayFetchUrl` returns it for a dashboard whose owner `PRIVATE_HOSTS_FOR` names, and
   `DataService` passes it to `safeFetchJson` and, through `FeedService`, to `safeFetchText`. safe-fetch classifies each
   hop (public; https on 443 with the list: public or listed; plain http or another port: listed only) and checks every
@@ -333,7 +335,8 @@ Design rules for the tools:
 - Permission rules live in one place (`DashboardService.canView/canEdit`): owners edit their dashboards, public
   dashboards are readable by anyone, private ones look like 404 to everyone else (no existence leak), anonymous
   dashboards are editable with an edit key, and admins can view and delete everything but not edit.
-- **Secrets** are per user, in SQLite (`auth/secrets.ts`), sealed with AES-256-GCM under `SECRETS_KEY`; the
+- **Secrets** are per user, in SQLite (`auth/secrets.ts`), sealed with AES-256-GCM under `SECRETS_KEY` by
+  `@carnaby/vault` (`auth/secrets.ts` is the patchbay layer; the sealed text is `v2.<iv>.<tag>.<ct>`); the
   associated data binds each ciphertext to its row, owner and binding, so a value copied elsewhere does not decrypt.
   The instance switch `SECRETS` (`off`, `admins`, `users`) is checked at use time. Values are written only through the
   web app's session (every bearer token is refused) and never read back by anyone. The same `DashboardService` rules

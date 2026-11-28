@@ -29,7 +29,7 @@ import {
 import { MAX_RESULT_BYTES } from '../services/result-wire.ts';
 import { UPLOAD_MAX_COLUMN_NAME, UPLOAD_MAX_COLUMNS } from '../services/upload-parse.ts';
 import { MAX_JSON_DEPTH } from '../util/json-shape.ts';
-import type { NetworkAccess } from '../util/private-hosts.ts';
+import { hasPort, type NetworkAccess } from '../util/private-hosts.ts';
 
 export const SERVER_INSTRUCTIONS = `Patchbay builds live data dashboards. You edit them with small, validated operations.
 
@@ -52,8 +52,13 @@ function urlExample(network: NetworkAccess): string {
 
 /** Which addresses http and feed sources may use on this server, for this user: agents should not try in vain. */
 export function addressesLine(network: NetworkAccess): string {
-  if (network.kind === 'private')
-    return `- Addresses: https:// on the default port for public hosts. Your dashboards may also load from these hosts on the user's own network (ALLOW_PRIVATE_HOSTS), over http:// or https:// on any port: ${network.entries.join(', ')}. A name not listed works when it resolves into a listed range. A redirect from https:// to http:// is refused, and a secret bound to an http:// address crosses that network unencrypted. Previews of addresses that need ALLOW_PRIVATE_HOSTS require a token with the dashboards:write scope.`;
+  if (network.kind === 'private') {
+    // "Any port" for a list with a port-restricted entry would tell agents that entry opens every port.
+    const ports = network.entries.some(hasPort)
+      ? 'on any port, or only the port an entry names'
+      : 'on any port';
+    return `- Addresses: https:// on the default port for public hosts. Your dashboards may also load from these hosts on the user's own network (ALLOW_PRIVATE_HOSTS), over http:// or https:// ${ports}: ${network.entries.join(', ')}. A name not listed works when it resolves into a listed range (never a link-local or metadata address). A redirect from https:// to http:// is refused, and a secret bound to an http:// address crosses that network unencrypted. Previews of addresses that need ALLOW_PRIVATE_HOSTS require a token with the dashboards:write scope.`;
+  }
   if (network.kind === 'not-yours')
     return '- Addresses: https:// on the default port, public hosts only. On this server only dashboards owned by an administrator may load from the private hosts it allows (ALLOW_PRIVATE_HOSTS).';
   return "- Addresses: https:// on the default port, public hosts only. This server reaches no private network, so services on the user's home network (Home Assistant, Pi-hole, Prometheus) cannot be loaded here: say so instead of trying. A self-hosted Patchbay can allow them (ALLOW_PRIVATE_HOSTS).";
@@ -121,7 +126,7 @@ ${addressesLine(network)}
 Some APIs need a key. The user saves keys under Settings → Secrets; you can list them (list_secrets) but never read,
 create or change them.
 - Add secrets: ["<id>"] to an http source. The URL must start with the secret's origin and pathPrefix, or the save
-  fails. At most ${MAX_SECRETS_PER_SOURCE} per source. The secret decides how it is sent (header or query parameter).
+  fails. At most ${MAX_SECRETS_PER_SOURCE} per source. The secret decides how it is sent (header or query parameter); a secret cannot use Authorization, Cookie or Sec-* as a header name (the user picks the Bearer placement for Authorization).
 - Never put keys or tokens into a URL, a dataset name or a text widget. If an API needs a key the user has not saved,
   ask them to add it at ${publicUrl}/settings#secrets, then continue.
 - A public dashboard that uses secrets is read-only for you: every change to it (datasets, steps, widgets, restoring

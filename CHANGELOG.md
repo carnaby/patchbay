@@ -6,6 +6,31 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- Stored secrets are removed by this update: they now use a new encryption format. After upgrading, create each secret
+  again in **Secrets** and pick it in the datasets that used it; until then those datasets show _Credentials for this
+  source are not available._
+- Node.js 24 or newer is required (the Docker image already uses it).
+
+### Changed
+
+- **Stored secrets are removed by this update** (new encryption format; see Upgrade notes): enter them again under
+  Settings, Secrets.
+- Fetching URLs for http and feed sources and sealing secrets now use the shared `@carnaby/safe-fetch` and
+  `@carnaby/vault` packages. Behaviour that follows from it:
+  - The request timeout covers the whole request including redirects (10 s by default), and a request that runs out
+    of time is a transient error, not a lasting one.
+  - A secret can no longer be sent as the `Authorization`, `Cookie`, `Set-Cookie` or `Sec-*` header (use the Bearer
+    placement for `Authorization`), and values must be plain ASCII.
+  - `ALLOW_PRIVATE_HOSTS` accepts `host:port` and `ip:port` entries (that port only). A name entry never reaches
+    link-local or cloud metadata addresses; at save time a name listed only with other ports is refused.
+  - Secret values echoed back by an API are replaced by `[REDACTED]`.
+  - A refused GET redirect (bad `Location`, or https to http) gets one combined message; transport failures say
+    `Request failed` or `Request failed: could not connect`; a non-2xx answer whose body is too large or too slow
+    shows the size or timeout message instead of `Upstream responded <status>`.
+- Node.js 24 or newer (`engines`, Docker image, CI).
+
 ### Fixed
 
 - `render_snapshot` with a `widgetId` draws the widget at its size on the dashboard instead of always 640×360, so a

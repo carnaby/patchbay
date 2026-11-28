@@ -176,6 +176,11 @@ openssl rand -base64 32
 node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
 ```
 
+Secrets are sealed with `@carnaby/vault` (AES-256-GCM, stored as `v2.<iv>.<tag>.<ct>`). Node.js 24 or newer is
+required. **Upgrading from a version before this format:** the update removes every stored secret, because they
+cannot be converted. After it, each user creates their secrets again under Settings, Secrets and picks them in the
+datasets that used them; until then those datasets show "Credentials for this source are not available."
+
 Set the result as `SECRETS_KEY`. The startup log says `SECRETS=users: credentials for HTTP sources can be stored`
 when the feature is on.
 
@@ -199,7 +204,7 @@ stored (never names or values), so you know whom to tell.
 By default Patchbay fetches only public `https://` addresses on port 443: the SSRF guard refuses private and local
 networks, so nobody can use an instance to look into the network it runs in. On a server you run at home you may
 want the opposite: dashboards over Home Assistant, Pi-hole, Prometheus or Proxmox on the same network.
-`ALLOW_PRIVATE_HOSTS` lists the hosts http and feed sources may reach; for them, plain `http://` and any port work too.
+`ALLOW_PRIVATE_HOSTS` lists the hosts http and feed sources may reach; for them, plain `http://` and any port work too (unless the entry names a port).
 Empty (the default) changes nothing.
 
 ```bash
@@ -207,14 +212,16 @@ ALLOW_PRIVATE_HOSTS=192.168.1.0/24, homeassistant.lan, *.home.arpa
 PRIVATE_HOSTS_FOR=admins
 ```
 
-Entries are separated by commas or spaces, and case does not matter.
+Entries are separated by commas or spaces, and case does not matter. Without a port an entry opens every port; add
+`:port` to open that one only.
 
-| Entry      | Example                       | Allows                                                                                                                                                                |
-| ---------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Host name  | `homeassistant.lan`           | That name (a trailing dot does not matter), when it resolves into `10/8`, `172.16/12`, `192.168/16`, `100.64/10` or `fc00::/7`                                        |
-| Wildcard   | `*.home.arpa`                 | Every name below `home.arpa` (not `home.arpa` itself), with the same ranges                                                                                           |
-| IP address | `192.168.1.20`, `fd00::20`    | That address, whatever name the URL used                                                                                                                              |
-| CIDR range | `192.168.1.0/24`, `fd00::/64` | Every address in it, whatever name the URL used. At least `/8` (IPv4) or `/7` (IPv6). Shown in the log as the network address (`192.168.1.77/24` is `192.168.1.0/24`) |
+| Entry      | Example                               | Allows                                                                                                                                                                |
+| ---------- | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Host name  | `homeassistant.lan`                   | That name (a trailing dot does not matter), when it resolves into `10/8`, `172.16/12`, `192.168/16`, `100.64/10` or `fc00::/7`                                        |
+| Wildcard   | `*.home.arpa`                         | Every name below `home.arpa` (not `home.arpa` itself), with the same ranges                                                                                           |
+| IP address | `192.168.1.20`, `fd00::20`            | That address, whatever name the URL used                                                                                                                              |
+| Port       | `media-app:3000`, `192.168.1.20:8080` | That entry on that port only (IPv6: `[fd00::20]:8080`). A URL for a name listed only with other ports is refused at save                                              |
+| CIDR range | `192.168.1.0/24`, `fd00::/64`         | Every address in it, whatever name the URL used. At least `/8` (IPv4) or `/7` (IPv6). Shown in the log as the network address (`192.168.1.77/24` is `192.168.1.0/24`) |
 
 Write wildcards for private suffixes such as `*.lan`, `*.home.arpa` or `*.internal`, never for a public one like
 `*.com`: any name under the suffix that resolves into your network would be reachable, and anyone can register a
@@ -225,15 +232,15 @@ What holds whatever the list says:
 - The check runs on the address actually connected to, inside the socket's DNS lookup, and again for every redirect
   hop. A name whose DNS answer changes cannot lead anywhere the list does not allow; one disallowed address in an
   answer blocks the request.
-- A name entry never opens loopback (`127.0.0.0/8`, `::1`), link-local (`169.254.0.0/16`, `fe80::/10`) or public
-  addresses over plain http; only an IP or CIDR entry does. `localhost` cannot be listed: list
+- A name entry never reaches loopback (`127.0.0.0/8`, `::1`), link-local (`169.254.0.0/16`, `fe80::/10`), cloud
+  metadata or public addresses over plain http, whatever its DNS answer says; only an IP or CIDR entry does. `localhost` cannot be listed: list
   `127.0.0.1`, and know that this opens every service listening on this machine or container.
 - Cloud metadata addresses (`169.254.169.254`, `169.254.170.2`, `169.254.170.23`, `fd00:ec2::254`, `fd00:ec2::23`,
   `fd20:ce::254`, `100.100.100.200`, `169.254.0.23`) open only through an entry naming exactly that address, never
   through a range (a `/32` or `/128` entry of one is refused). Do not list them.
 - `0.0.0.0`, `::` and multicast never connect. A redirect from `https://` to `http://` is refused.
 - Addresses in unusual notation (`3232235786`, `0x7f.1`, `::ffff:192.168.1.7`) are the same address to the guard.
-  The server does not start with an entry it cannot use, and says what to write: a scheme, a port, a user name, a
+  The server does not start with an entry it cannot use, and says what to write: a scheme, a path, a user name, a
   numeric last label in a wildcard (`*.1`), an address in unusual notation, a range broader than the minimum, or an
   IPv6 range that covers `::ffff:0:0` (list IPv4 ranges as IPv4).
 - OAuth client documents and the built-in connectors never use the list.
