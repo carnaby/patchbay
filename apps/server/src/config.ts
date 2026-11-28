@@ -86,9 +86,10 @@ const EnvSchema = z.object({
   /** everyone: any dashboard may load http and feed sources. signed-in: only dashboards with an owner. */
   URL_SOURCES: z.enum(['everyone', 'signed-in']).default('everyone'),
   /**
-   * Hosts on the operator's own network that http and feed sources may reach, also over http:// and on any port:
-   * comma-separated names (homeassistant.lan, *.lan), IP addresses and CIDR ranges. Empty: none, as on a public
-   * instance. Parsed (and refused when unusable) by util/private-hosts.ts.
+   * Hosts on the operator's own network that http and feed sources may reach, also over http:// and on any port, or
+   * only the port an entry names: comma-separated names (homeassistant.lan, *.lan, media-app:3000), IP addresses
+   * (192.168.1.20, 192.168.1.20:8080) and CIDR ranges. Empty: none, as on a public instance. Parsed (and refused when
+   * unusable) by @carnaby/safe-fetch through util/private-hosts.ts.
    */
   ALLOW_PRIVATE_HOSTS: z.string().default(''),
   /** Whose dashboards may use ALLOW_PRIVATE_HOSTS, by owner: admins (default), signed-in or everyone. */
@@ -216,7 +217,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       hard: parsed.MEMORY_HARD_FRACTION,
     },
     urlSources: parsed.URL_SOURCES,
-    privateHosts: parsePrivateHosts(parsed.ALLOW_PRIVATE_HOSTS),
+    privateHosts: parsePrivateHosts(parsed.ALLOW_PRIVATE_HOSTS, { envName: 'ALLOW_PRIVATE_HOSTS' }),
     privateHostsFor: parsed.PRIVATE_HOSTS_FOR ?? 'admins',
     secrets: { mode: parsed.SECRETS as SecretMode, keyring: secretKeys(parsed) },
     analytics: analytics(parsed),

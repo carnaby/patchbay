@@ -12,7 +12,7 @@ import { bindingLabel, bindingMatches, type SecretPlacement } from '@patchbay/co
 import { Agent, type Dispatcher, fetch as undiciFetch } from 'undici';
 import { HttpError, lastingError } from './errors.ts';
 import { jsonShapeProblem, MAX_JSON_DEPTH } from './json-shape.ts';
-import type { PrivateHosts } from './private-hosts.ts';
+import { type PrivateHosts, urlPort } from './private-hosts.ts';
 import { USER_AGENT } from './version.ts';
 
 const MAX_BYTES = 5 * 1024 * 1024;
@@ -123,7 +123,7 @@ export function checkUrl(raw: string, privateHosts: PrivateHosts | null = null):
     return { url, mode: 'public' };
   }
   if (isIP(host)) {
-    if (privateHosts.listsHost(host)) return { url, mode: 'lan' };
+    if (privateHosts.listsHost(host, urlPort(url))) return { url, mode: 'lan' };
     if (plain || otherPort || isPrivateAddress(host)) throw lastingError(400, URL_MESSAGES.notListed(host));
     return { url, mode: 'public' };
   }

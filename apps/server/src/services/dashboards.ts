@@ -68,7 +68,12 @@ import { newDashboardId, newId, randomToken, safeEqual, sha256 } from '../util/c
 import { badRequest, forbidden, HttpError, lastingError, notFound, unauthorized } from '../util/errors.ts';
 import { Gate } from '../util/gate.ts';
 import { heavyWork } from '../util/heavy.ts';
-import type { NetworkAccess, PrivateHosts, PrivateHostsFor } from '../util/private-hosts.ts';
+import {
+  type NetworkAccess,
+  type PrivateHosts,
+  type PrivateHostsFor,
+  urlPort,
+} from '../util/private-hosts.ts';
 import { currentClient } from '../util/request-context.ts';
 import { type Credential, checkUrl, URL_MESSAGES } from '../util/safe-fetch.ts';
 import type { DashboardTarget } from './data.ts';
@@ -653,7 +658,7 @@ export class DashboardService {
   private needsPrivateHosts(url: string): boolean {
     const parsed = parsedUrl(url);
     if (!this.privateHosts || !parsed) return false;
-    if (needsList(url) || this.privateHosts.listsHost(parsed.hostname)) return true;
+    if (needsList(url) || this.privateHosts.listsHost(parsed.hostname, urlPort(parsed))) return true;
     try {
       checkUrl(url, null);
       return false;
@@ -1654,7 +1659,10 @@ export class DashboardService {
     }
     // A binding is permanent, so it must name a host the list names itself, not one that resolves into it today.
     const origin = new URL(binding.origin);
-    if ((origin.protocol === 'http:' || origin.port !== '') && !hosts?.listsHost(origin.hostname))
+    if (
+      (origin.protocol === 'http:' || origin.port !== '') &&
+      !hosts?.listsHost(origin.hostname, urlPort(origin))
+    )
       throw badRequest(
         `Secrets go over http:// or to another port only for hosts listed in ALLOW_PRIVATE_HOSTS by name or address; ${origin.hostname} is not.`,
       );
