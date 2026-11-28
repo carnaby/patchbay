@@ -117,6 +117,18 @@ export function cardSize(item: { w: number; h: number }): { width: number; heigh
   return { width: Math.round(box.w), height: Math.round(box.h) };
 }
 
+/** The logical size renderWidgetPng draws at for these options; callers report it, so it must be the clamped one. */
+export function widgetDrawSize(options: { width?: number; height?: number }): {
+  width: number;
+  height: number;
+} {
+  const { min, max } = WIDGET_SIZE;
+  return {
+    width: clamp(options.width, WIDGET_SIZE.width, min, max),
+    height: clamp(options.height, WIDGET_SIZE.height, min, max),
+  };
+}
+
 /** Room kept at the bottom of a cropped dashboard for the line saying what was left out. */
 const CROP_NOTE = 40;
 /** Room for the line crediting the data sources, when the dashboard uses connectors that ask for one. */
@@ -552,9 +564,7 @@ export function renderWidgetPng(
   } = {},
 ): Buffer {
   const theme = THEMES[options.theme ?? 'light'];
-  const { min, max } = WIDGET_SIZE;
-  const width = clamp(options.width, WIDGET_SIZE.width, min, max);
-  const height = clamp(options.height, WIDGET_SIZE.height, min, max);
+  const { width, height } = widgetDrawSize(options);
   // Large cards trade sharpness for pixels instead of growing past the budget.
   const scale = Math.min(WIDGET_SIZE.scale, Math.sqrt(MAX_PIXELS / (width * height)));
   const drawn = trimmed(widget, drawLimits([{ widget, result }]).get(widget.id));

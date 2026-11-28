@@ -40,7 +40,7 @@ import { z } from 'zod';
 import { SCOPES } from '../auth/tokens.ts';
 import type { Deps } from '../context.ts';
 import { chargeSnapshot, snapshotGate } from '../render/gate.ts';
-import { cardSize } from '../render/snapshot.ts';
+import { cardSize, widgetDrawSize } from '../render/snapshot.ts';
 import type { Principal } from '../services/dashboards.ts';
 import { isStillLoading } from '../services/scope.ts';
 import { listTemplates } from '../services/templates.ts';
@@ -841,8 +841,10 @@ export function createMcp(deps: Deps) {
               ]
             : [];
           // Logical px: the PNG is 1.5x that in device pixels. The size says what the widget was fitted to.
+          const at = widgetDrawSize(size ?? {});
+          const fitted = size && at.width === size.width && at.height === size.height;
           const drawn = args.widgetId
-            ? `Drawn at ${size?.width ?? 640}×${size?.height ?? 360} px${size ? ", the widget's size on a 1280 px wide dashboard" : ''}.`
+            ? `Drawn at ${at.width}×${at.height} px${fitted ? ", the widget's size on a 1280 px wide dashboard" : ''}.`
             : 'Drawn 1280 px wide.';
           const lines = [
             ...(problems.length ? [`Data problems: ${problems.join('; ')}`] : []),

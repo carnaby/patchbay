@@ -32,6 +32,7 @@ import {
   renderWidgetPng,
   shareMarks,
   tableFit,
+  widgetDrawSize,
 } from './snapshot.ts';
 import { statusSvg } from './status-svg.ts';
 
@@ -1312,5 +1313,13 @@ describe('cardSize', () => {
     expect(cardSize({ w: 12, h: 4 })).toEqual({ width: 1256, height: 308 });
     expect(cardSize({ w: 3, h: 6 })).toEqual({ width: 305, height: 468 });
     expect(cardSize({ w: 4, h: 6 })).toEqual({ width: 411, height: 468 });
+  });
+});
+
+describe('widgetDrawSize', () => {
+  it('is the clamped size a single widget is drawn at, which the MCP tool reports', () => {
+    expect(widgetDrawSize({})).toEqual({ width: 640, height: 360 });
+    expect(widgetDrawSize(cardSize({ w: 4, h: 6 }))).toEqual({ width: 411, height: 468 });
+    expect(widgetDrawSize(cardSize({ w: 12, h: 40 }))).toEqual({ width: 1256, height: 1600 });
   });
 });

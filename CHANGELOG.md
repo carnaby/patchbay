@@ -6,6 +6,12 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
 
 ## [Unreleased]
 
+### Fixed
+
+- `render_snapshot` with a `widgetId` draws the widget at its size on the dashboard instead of always 640×360, so a
+  tall status tile is no longer folded into "+N more ok" in the picture while the browser shows every row. The result
+  says the size it was drawn at.
+
 ## [0.3.6] - 2026-11-28
 
 ### Added
