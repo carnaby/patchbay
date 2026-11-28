@@ -7,6 +7,10 @@ import {
   type HttpSecretBinding,
   isV2Sealed,
   Keyring,
+  SecretBindingError,
+  SecretNotFoundError,
+  SecretsDisabledError,
+  SecretUnreadableError,
   secretsKeyId,
   type SecretRow as VaultSecretRow,
 } from '@carnaby/vault';
@@ -106,6 +110,16 @@ describe('Secrets storage', () => {
     placement: 'bearer' as const,
     paramName: null,
   };
+  const use = { dashboardId: 'dash00000001', datasetId: 'orders' };
+  const ORDERS = 'https://api.example.com/v1/orders';
+  /** A stored value as the vault hands it out for a request to `url`: the only way one comes back. */
+  const resolve = (secrets: Secrets, userId: string, id: string, url = ORDERS) =>
+    secrets
+      .resolverFor(userId)
+      .resolveForHttp(id, url, use)
+      .then((c) => c.value);
+  const revision = async (secrets: Secrets, userId: string, id: string) =>
+    (await secrets.storeFor(userId).get(id))?.revision;
   const raw = (db: DB, id: string) =>
     db.prepare('SELECT key_id, sealed, typeof(sealed) AS type FROM secrets WHERE id = ?').get(id) as {
       key_id: string;
@@ -113,14 +127,18 @@ describe('Secrets storage', () => {
       type: string;
     };
 
-  it('stores only ciphertext and scopes everything by user', () => {
+  it('stores only ciphertext and scopes everything by user', async () => {
     const { db, alice, bob, secrets } = setup(ring(key()));
     const info = secrets.create(alice.id, input, 'value-of-alice');
     expect(info.id).toMatch(/^sec_[A-Za-z0-9]{16}$/);
     expect(JSON.stringify(info)).not.toContain('value-of-alice');
     expect(raw(db, info.id).sealed).not.toContain('value-of-alice');
-    expect(secrets.unseal(alice.id, info.id)?.value).toBe('value-of-alice');
-    expect(secrets.unseal(bob.id, info.id)).toBeNull();
+    expect(await resolve(secrets, alice.id, info.id)).toBe('value-of-alice');
+    await expect(resolve(secrets, bob.id, info.id)).rejects.toBeInstanceOf(SecretNotFoundError);
+    // Only for a target inside the binding.
+    await expect(resolve(secrets, alice.id, info.id, 'https://api.example.com/admin')).rejects.toBeInstanceOf(
+      SecretBindingError,
+    );
     expect(secrets.info(bob.id, info.id)).toBeNull();
     expect(secrets.list(bob.id)).toEqual([]);
     expect(secrets.rename(bob.id, info.id, 'Mine')).toBeNull();
@@ -204,44 +222,48 @@ describe('Secrets storage', () => {
     ).not.toThrow();
   });
 
-  it('bumps the revision on every value change, not on renames', () => {
+  it('bumps the revision on every value change, not on renames', async () => {
     const { alice, secrets } = setup(ring(key()));
     const info = secrets.create(alice.id, input, 'first-value');
-    expect(secrets.unseal(alice.id, info.id)?.revision).toBe(1);
+    expect(await revision(secrets, alice.id, info.id)).toBe(1);
     secrets.rename(alice.id, info.id, 'Renamed');
-    expect(secrets.unseal(alice.id, info.id)?.revision).toBe(1);
+    expect(await revision(secrets, alice.id, info.id)).toBe(1);
     secrets.replaceValue(alice.id, info.id, 'second-value');
-    expect(secrets.unseal(alice.id, info.id)).toMatchObject({ revision: 2, value: 'second-value' });
+    expect(await revision(secrets, alice.id, info.id)).toBe(2);
+    expect(await resolve(secrets, alice.id, info.id)).toBe('second-value');
   });
 
-  it('does not decrypt a sealed value moved to another row, user or binding', () => {
+  it('does not decrypt a sealed value moved to another row, user or binding', async () => {
     const { db, alice, bob, secrets } = setup(ring(key()));
     const a = secrets.create(alice.id, input, 'value-of-alice');
     const b = secrets.create(bob.id, input, 'value-of-bob');
     const sealedA = raw(db, a.id).sealed;
+    const unreadable = (userId: string, id: string, url?: string) =>
+      expect(resolve(secrets, userId, id, url)).rejects.toBeInstanceOf(SecretUnreadableError);
     // Someone with write access to the database but without the key copies Alice's value into Bob's row...
     db.prepare('UPDATE secrets SET sealed = ? WHERE id = ?').run(sealedA, b.id);
-    expect(secrets.unseal(bob.id, b.id)?.value).toBeNull();
-    // ...or re-points Alice's own row at a host they control, or moves it to Bob.
+    await unreadable(bob.id, b.id);
+    // ...or re-points Alice's own row at a host they control, or moves it to Bob. Each request targets the changed
+    // binding, so it is the AAD that refuses, not the binding check.
     db.prepare("UPDATE secrets SET origin = 'https://evil.example' WHERE id = ?").run(a.id);
-    expect(secrets.unseal(alice.id, a.id)?.value).toBeNull();
+    await unreadable(alice.id, a.id, 'https://evil.example/v1/orders');
     db.prepare("UPDATE secrets SET origin = 'https://api.example.com', path_prefix = '/' WHERE id = ?").run(
       a.id,
     );
-    expect(secrets.unseal(alice.id, a.id)?.value).toBeNull();
+    await unreadable(alice.id, a.id);
     db.prepare(
       "UPDATE secrets SET path_prefix = '/v1/', placement = 'query', param_name = 'k' WHERE id = ?",
     ).run(a.id);
-    expect(secrets.unseal(alice.id, a.id)?.value).toBeNull();
+    await unreadable(alice.id, a.id);
     db.prepare(
       "UPDATE secrets SET placement = 'bearer', param_name = NULL, name = 'Moved', user_id = ? WHERE id = ?",
     ).run(bob.id, a.id);
-    expect(secrets.unseal(bob.id, a.id)?.value).toBeNull();
+    await unreadable(bob.id, a.id);
     db.prepare('UPDATE secrets SET user_id = ? WHERE id = ?').run(alice.id, a.id);
-    expect(secrets.unseal(alice.id, a.id)?.value).toBe('value-of-alice');
+    expect(await resolve(secrets, alice.id, a.id)).toBe('value-of-alice');
   });
 
-  it('rotates with rekeyRows', () => {
+  it('rotates with rekeyRows', async () => {
     const keyA = key();
     const keyB = key();
     const { db, alice, secrets } = setup(ring(keyA));
@@ -259,13 +281,13 @@ describe('Secrets storage', () => {
     expect(resealed.sealed).not.toBe(sealedBefore);
     // The old key is no longer needed.
     const after = new Secrets(db, ring(keyB));
-    expect(after.unseal(alice.id, a.id)?.value).toBe('value-a-123');
-    expect(after.unseal(alice.id, b.id)?.value).toBe('value-b-123');
+    expect(await resolve(after, alice.id, a.id)).toBe('value-a-123');
+    expect(await resolve(after, alice.id, b.id)).toBe('value-b-123');
     // Rotation re-seals but is not a value change.
-    expect(after.unseal(alice.id, a.id)?.revision).toBe(1);
+    expect(await revision(after, alice.id, a.id)).toBe(1);
   });
 
-  it('counts rows no key opens', () => {
+  it('counts rows no key opens', async () => {
     const keyA = key();
     const keyB = key();
     const { db, alice, secrets } = setup(ring(keyA));
@@ -280,10 +302,10 @@ describe('Secrets storage', () => {
     expect(rotating.rotate()).toEqual({ resealed: 1, undecryptable: 1 });
     expect(raw(db, damaged.id)).toEqual(before);
     expect(raw(db, good.id).key_id).toBe(secretsKeyId(keyB, SECRETS_KEY_ID_LABEL));
-    expect(rotating.unseal(alice.id, damaged.id)?.value).toBeNull();
+    await expect(resolve(rotating, alice.id, damaged.id)).rejects.toBeInstanceOf(SecretUnreadableError);
   });
 
-  it('counts rows no configured key can open and leaves them untouched', () => {
+  it('counts rows no configured key can open and leaves them untouched', async () => {
     const lost = key();
     const { db, alice, secrets } = setup(ring(lost));
     const a = secrets.create(alice.id, input, 'value-a-123');
@@ -291,36 +313,105 @@ describe('Secrets storage', () => {
     const fresh = new Secrets(db, ring(key()));
     expect(fresh.rotate()).toEqual({ resealed: 0, undecryptable: 1 });
     expect(raw(db, a.id)).toEqual(before);
-    expect(fresh.unseal(alice.id, a.id)).toMatchObject({ value: null, info: { name: 'Shop' } });
+    await expect(resolve(fresh, alice.id, a.id)).rejects.toBeInstanceOf(SecretUnreadableError);
+    expect(fresh.info(alice.id, a.id)?.name).toBe('Shop');
     // The owner can store a value again under the current key.
     fresh.replaceValue(alice.id, a.id, 'value-a-new');
-    expect(fresh.unseal(alice.id, a.id)?.value).toBe('value-a-new');
+    expect(await resolve(fresh, alice.id, a.id)).toBe('value-a-new');
   });
 
-  it('lists and deletes without a key, but cannot seal', () => {
+  it('storeFor scopes to the owner', async () => {
+    const keyring = ring(key());
+    const { alice, bob, secrets } = setup(keyring);
+    const a = secrets.create(
+      alice.id,
+      { ...input, placement: 'header', paramName: 'X-Api-Key' },
+      'value-of-alice',
+    );
+    const b = secrets.create(bob.id, input, 'value-of-bob');
+    const store = secrets.storeFor(alice.id);
+    expect(store.enabled).toBe(true);
+    expect(await store.get(b.id)).toBeNull();
+    expect(await store.get('sec_missing')).toBeNull();
+    const row = await store.get(a.id);
+    expect(row).toMatchObject({
+      id: a.id,
+      ref: a.id,
+      owner: alice.id,
+      revision: 1,
+      binding: {
+        kind: 'http',
+        origin: 'https://api.example.com',
+        pathPrefix: '/v1/',
+        placement: 'header',
+        paramName: 'X-Api-Key',
+      },
+      keyId: keyring.currentKeyId,
+    });
+    expect(row!.binding.kind).toBe('http');
+    expect(isV2Sealed(row!.sealed)).toBe(true);
+    expect(JSON.stringify(row)).not.toContain('value-of-alice');
+    // Bob's store finds his own row and not Alice's.
+    expect((await secrets.storeFor(bob.id).get(b.id))?.owner).toBe(bob.id);
+    expect(await secrets.storeFor(bob.id).get(a.id)).toBeNull();
+  });
+
+  it('counts a row the AAD builder refuses as undecryptable instead of failing the rotation', async () => {
+    const keyA = key();
+    const keyB = key();
+    const { db, alice, secrets } = setup(ring(keyA));
+    const good = secrets.create(alice.id, input, 'value-a-123');
+    const bad = secrets.create(
+      alice.id,
+      { ...input, name: 'Bad', placement: 'header', paramName: 'X-Api-Key' },
+      'value-b-123',
+    );
+    // A control character in a binding field: only a hand-edited database can hold one.
+    db.prepare("UPDATE secrets SET param_name = 'X-Api-Key\u0001' WHERE id = ?").run(bad.id);
+    const before = raw(db, bad.id);
+    const rotating = new Secrets(db, ring(keyB, [keyA]));
+    expect(rotating.rotate()).toEqual({ resealed: 1, undecryptable: 1 });
+    expect(raw(db, bad.id)).toEqual(before);
+    expect(raw(db, good.id).key_id).toBe(secretsKeyId(keyB, SECRETS_KEY_ID_LABEL));
+    await expect(
+      rotating.resolverFor(alice.id).resolveForHttp(bad.id, 'https://api.example.com/v1/orders', use),
+    ).rejects.toBeInstanceOf(SecretUnreadableError);
+  });
+
+  it('lists and deletes without a key, but cannot seal', async () => {
     const keyring = ring(key());
     const { db, alice } = setup(keyring);
     const created = new Secrets(db, keyring).create(alice.id, input, 'value-a-123');
     const off = new Secrets(db, null);
     expect(off.list(alice.id).map((s) => s.id)).toEqual([created.id]);
-    expect(off.unseal(alice.id, created.id)?.value).toBeNull();
+    await expect(resolve(off, alice.id, created.id)).rejects.toBeInstanceOf(SecretsDisabledError);
     expect(() => off.create(alice.id, { ...input, name: 'x' }, 'value-x-123')).toThrow(/turned off/);
     expect(off.rotate()).toEqual({ resealed: 0, undecryptable: 0 });
     expect(off.remove(alice.id, created.id)).toBe(true);
   });
 
-  it('writes last-used at most once a minute', () => {
-    const { db, alice, secrets } = setup(ring(key()));
+  it('writes last-used at most once a minute', async () => {
+    const { db, alice, bob, secrets } = setup(ring(key()));
     const a = secrets.create(alice.id, input, 'value-a-123');
-    secrets.markUsed(secrets.info(alice.id, a.id)!);
-    const first = secrets.info(alice.id, a.id)!.lastUsedAt;
-    expect(first).toBeTruthy();
-    db.prepare("UPDATE secrets SET last_used_at = '2000-01-01T00:00:00.000Z' WHERE id = ?").run(a.id);
-    const stale = secrets.info(alice.id, a.id)!;
-    secrets.markUsed({ ...stale, lastUsedAt: new Date().toISOString() });
-    expect(secrets.info(alice.id, a.id)!.lastUsedAt).toBe('2000-01-01T00:00:00.000Z');
-    secrets.markUsed(stale);
-    expect(secrets.info(alice.id, a.id)!.lastUsedAt).not.toBe('2000-01-01T00:00:00.000Z');
+    const store = secrets.storeFor(alice.id);
+    const row = (await store.get(a.id))!;
+    const lastUsed = () => secrets.info(alice.id, a.id)!.lastUsedAt;
+    const setLastUsed = (at: string) =>
+      db.prepare('UPDATE secrets SET last_used_at = ? WHERE id = ?').run(at, a.id);
+    expect(lastUsed()).toBeNull();
+    await store.recordUse(row, use);
+    expect(lastUsed()).toBeTruthy();
+    // Within the minute: no write.
+    const recent = new Date(Date.now() - 30_000).toISOString();
+    setLastUsed(recent);
+    await store.recordUse(row, use);
+    expect(lastUsed()).toBe(recent);
+    // Older than a minute: written again, but only through the owner's own store.
+    setLastUsed('2000-01-01T00:00:00.000Z');
+    await secrets.storeFor(bob.id).recordUse(row, use);
+    expect(lastUsed()).toBe('2000-01-01T00:00:00.000Z');
+    await store.recordUse(row, use);
+    expect(lastUsed()).not.toBe('2000-01-01T00:00:00.000Z');
   });
 
   it('deletes a user’s secrets with the user and counts per user for the admin', () => {
@@ -348,7 +439,7 @@ describe('the secrets table migration', () => {
       .map((i) => ({ name: i.name, unique: i.unique, origin: i.origin }))
       .sort((x, y) => x.name.localeCompare(y.name));
 
-  it('migration 5 drops old secrets and stores TEXT', () => {
+  it('migration 5 drops old secrets and stores TEXT', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'patchbay-secrets-migration-'));
     const file = join(dir, 'patchbay.db');
     // Closed in finally as well, so a failed assertion is reported instead of the directory staying locked.
@@ -418,7 +509,13 @@ describe('the secrets table migration', () => {
       db.close();
       const again = open();
       expect(userVersion(again)).toBe(5);
-      expect(new Secrets(again, keyring).unseal(alice.id, created.id)?.value).toBe('value-new-123');
+      const opened = await new Secrets(again, keyring)
+        .resolverFor(alice.id)
+        .resolveForHttp(created.id, 'https://api.example.com/v1/orders', {
+          dashboardId: 'dash00000001',
+          datasetId: 'orders',
+        });
+      expect(opened.value).toBe('value-new-123');
       again.close();
     } finally {
       for (const db of opened) if (db.isOpen) db.close();

@@ -7,12 +7,17 @@
  * in the database (another row, user or address) does not decrypt even for someone who can write to the database but
  * lacks the key.
  *
- * Nothing here returns a value except `unseal`, whose only caller is `DashboardService.credentialsFor`.
+ * Nothing here returns a value. Only the vault's `SecretResolver` decrypts: `resolverFor` builds it over the owner's
+ * rows and this class's keyring, which never leaves the class, and its only caller is
+ * `DashboardService.credentialsFor`.
  */
 import {
   type HttpSecretBinding,
   type Keyring,
   rekeyRows,
+  SecretResolver,
+  type SecretStore,
+  SecretUnreadableError,
   secretRowAad,
   type SecretRow as VaultSecretRow,
 } from '@carnaby/vault';
@@ -48,12 +53,10 @@ interface SecretRow {
 /** The columns the AAD is built from; `name` is not one of them, so renaming stays free. */
 type BoundColumns = Pick<SecretRow, 'id' | 'user_id' | 'origin' | 'path_prefix' | 'placement' | 'param_name'>;
 
-/** A secret ready to be sent. Exists only for the duration of one data request. */
-export interface UnsealedSecret {
-  info: SecretInfo;
-  revision: number;
-  /** null when no configured key can decrypt it (key lost or changed without rotation). */
-  value: string | null;
+/** Who uses a secret, for the vault's use record: one dataset of one dashboard. */
+export interface SecretUse {
+  dashboardId: string;
+  datasetId: string;
 }
 
 const LAST_USED_INTERVAL_MS = 60_000;
@@ -105,6 +108,26 @@ export function aadFor(row: VaultSecretRow): string {
     owner: row.owner,
     binding: row.binding,
   });
+}
+
+/**
+ * The AAD of a row, or null when the builder refuses one of its fields (a control character, which only a
+ * hand-edited database can hold). Such a row can never be opened, so it counts as undecryptable like a damaged one,
+ * instead of stopping the startup rotation or failing a request with the builder's own error.
+ */
+function aadOrNull(row: VaultSecretRow): string | null {
+  try {
+    return aadFor(row);
+  } catch {
+    return null;
+  }
+}
+
+/** `aadFor` for the resolver: a refused row surfaces as the vault's own "cannot be decrypted" error. */
+function resolverAad(row: VaultSecretRow): string {
+  const aad = aadOrNull(row);
+  if (aad === null) throw new SecretUnreadableError(row.ref);
+  return aad;
 }
 
 export class Secrets {
@@ -212,18 +235,33 @@ export class Secrets {
     return this.db.prepare('DELETE FROM secrets WHERE id = ? AND user_id = ?').run(id, userId).changes > 0;
   }
 
-  /** Decrypts one of the user's secrets for a request. null when the user has no secret with this id. */
-  unseal(userId: string, id: string): UnsealedSecret | null {
-    const r = this.row(userId, id);
-    if (!r) return null;
-    const value = this.keyring?.open(r.key_id, r.sealed, aadFor(vaultRow(r))) ?? null;
-    return { info: toInfo(r), revision: r.revision, value };
+  /**
+   * The vault's view of one owner's secrets: a row is found only among that owner's, so a dashboard can never reach
+   * another user's secret by naming its id. Enabled as such: whether the owner may use secrets at all is decided
+   * earlier, in DashboardService, and the resolver refuses on its own without a keyring.
+   */
+  storeFor(ownerId: string): SecretStore<SecretUse> {
+    return {
+      enabled: true,
+      get: async (ref) => {
+        const r = this.row(ownerId, ref);
+        return r ? vaultRow(r) : null;
+      },
+      // At most once a minute per secret, so a one-second live refresh (and every hop) is not a write each time.
+      recordUse: async (row) => {
+        const before = new Date(Date.now() - LAST_USED_INTERVAL_MS).toISOString();
+        this.db
+          .prepare(
+            'UPDATE secrets SET last_used_at = ? WHERE id = ? AND user_id = ? AND (last_used_at IS NULL OR last_used_at < ?)',
+          )
+          .run(now(), row.id, ownerId, before);
+      },
+    };
   }
 
-  /** Records use at most once a minute per secret, so a one-second live refresh is not a write per second. */
-  markUsed(info: SecretInfo) {
-    if (info.lastUsedAt && Date.now() - Date.parse(info.lastUsedAt) < LAST_USED_INTERVAL_MS) return;
-    this.db.prepare('UPDATE secrets SET last_used_at = ? WHERE id = ?').run(now(), info.id);
+  /** The only way to a value: decrypts on every use, from the owner's row, for a target inside its binding. */
+  resolverFor(ownerId: string): SecretResolver<SecretUse> {
+    return new SecretResolver({ store: this.storeFor(ownerId), keyring: this.keyring, aadFor: resolverAad });
   }
 
   /**
@@ -237,13 +275,20 @@ export class Secrets {
     const update = this.db.prepare('UPDATE secrets SET key_id = ?, sealed = ? WHERE id = ?');
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      const stale = this.db
-        .prepare('SELECT * FROM secrets WHERE key_id != ?')
-        .all(keyring.currentKeyId) as unknown as SecretRow[];
-      const { updated, unreadable } = rekeyRows(stale.map(vaultRow), keyring, aadFor);
+      const stale = (
+        this.db
+          .prepare('SELECT * FROM secrets WHERE key_id != ?')
+          .all(keyring.currentKeyId) as unknown as SecretRow[]
+      ).map(vaultRow);
+      // `rekeyRows` lets an AAD builder error abort the whole batch; such a row is only undecryptable.
+      const openable = stale.filter((row) => aadOrNull(row) !== null);
+      const { updated, unreadable } = rekeyRows(openable, keyring, aadFor);
       for (const { id, keyId, sealed } of updated) update.run(keyId, sealed, id);
       this.db.exec('COMMIT');
-      return { resealed: updated.length, undecryptable: unreadable.length };
+      return {
+        resealed: updated.length,
+        undecryptable: unreadable.length + stale.length - openable.length,
+      };
     } catch (e) {
       this.db.exec('ROLLBACK');
       throw e;

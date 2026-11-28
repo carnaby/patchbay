@@ -14,12 +14,14 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspect } from 'node:util';
+import type { SecretRow as VaultSecretRow } from '@carnaby/vault';
 import { type Canary, createCanary, type FakeServer, startFakeServer } from '@carnaby/vault/testing';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { fromJsonSchema, type JsonSchemaType } from '@modelcontextprotocol/server';
 import type { SecretInfo } from '@patchbay/core';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp, createDeps } from './app.ts';
+import { aadFor } from './auth/secrets.ts';
 import { loadConfig } from './config.ts';
 import type { Deps } from './context.ts';
 import { openDatabase } from './db.ts';
@@ -36,6 +38,7 @@ const value = (prefix = 'val') => `${prefix}_${randomBytes(16).toString('hex')}`
 let api: FakeServer;
 let other: FakeServer;
 let counter = 0;
+let betweenHops: (() => void) | null = null;
 
 function answerOther(_req: IncomingMessage, res: ServerResponse) {
   res.writeHead(200, { 'content-type': 'application/json' });
@@ -97,6 +100,11 @@ function answerApi(req: IncomingMessage, res: ServerResponse) {
     case '/v1/redirect-same':
       res.writeHead(302, { location: '/v1/orders' });
       return res.end();
+    case '/v1/redirect-after-hook':
+      // Lets a test change the database between the first hop and the redirect it follows.
+      betweenHops?.();
+      res.writeHead(302, { location: '/v1/orders' });
+      return res.end();
     case '/v1/redirect-other':
       res.writeHead(302, { location: `${other.origin}/steal` });
       return res.end();
@@ -108,6 +116,20 @@ function answerApi(req: IncomingMessage, res: ServerResponse) {
       res.writeHead(302, {
         location: `${other.origin}/steal?got=${encodeURIComponent(auth ?? '')}`,
       });
+      return res.end();
+    case '/v1/echo-body':
+      // A failing API that repeats the token it received, raw, in its error body...
+      return json(500, { error: 'internal error', token: auth?.replace(/^Bearer /, '') ?? null });
+    case '/v1/echo-header':
+      // ...in a response header...
+      res.writeHead(500, {
+        'content-type': 'application/json',
+        'x-debug-token': auth?.replace(/^Bearer /, '') ?? '',
+      });
+      return res.end('{"error":"internal error"}');
+    case '/v1/echo-location':
+      // ...or in the query of a redirect to another origin.
+      res.writeHead(302, { location: `${other.origin}/?k=${auth?.replace(/^Bearer /, '') ?? ''}` });
       return res.end();
     case '/v1/unauthorized':
       return json(401, { error: 'bad credential', received: { headers: req.headers, url: req.url } });
@@ -681,6 +703,221 @@ describe('fetching with secrets', () => {
     }
     // Each of these upstream answers echoes the credential (in the body, or as the start of a cut-off body).
     v.assertAbsent(...results);
+  });
+});
+
+describe('credentials resolved through the vault', () => {
+  /** The stored row opened with the server's key, read with SQL only, so the check does not use the code under test. */
+  const opensWithKey = (e: Env, id: string): string | null => {
+    const r = e.deps.db.prepare('SELECT * FROM secrets WHERE id = ?').get(id) as Record<string, any>;
+    const row: VaultSecretRow = {
+      id: r.id,
+      ref: r.id,
+      owner: r.user_id,
+      revision: r.revision,
+      binding: {
+        kind: 'http',
+        origin: r.origin,
+        pathPrefix: r.path_prefix,
+        placement: r.placement,
+        paramName: r.param_name,
+      },
+      keyId: r.key_id,
+      sealed: r.sealed,
+    };
+    return e.deps.config.secrets.keyring!.open(row.keyId, row.sealed, aadFor(row));
+  };
+  const sealedOf = (e: Env, id: string) =>
+    (e.deps.db.prepare('SELECT sealed FROM secrets WHERE id = ?').get(id) as { sealed: string }).sealed;
+  const UNDECRYPTABLE = 'Credentials could not be decrypted on this server.';
+
+  it('a damaged ciphertext is refused before any request', async () => {
+    const cookie = await env.login('damaged@example.com');
+    const v = createCanary();
+    const s = await env.secret(cookie, { value: v.value });
+    const dash = await env.dashboard(cookie);
+    await env.ops(dash, cookie, [addDataset(http('orders', '/v1/orders', [s.id]))]);
+    expect(opensWithKey(env, s.id)).toBe(v.value);
+    // `v2.<iv>.<tag>.<ct>`: a character in the middle of the ciphertext carries six significant bits (only the last
+    // one of a segment may carry padding bits), so changing it always changes the bytes.
+    const parts = sealedOf(env, s.id).split('.');
+    const ct = parts[3]!;
+    const at = Math.floor(ct.length / 2);
+    parts[3] = `${ct.slice(0, at)}${ct[at] === 'A' ? 'B' : 'A'}${ct.slice(at + 1)}`;
+    env.deps.db.prepare('UPDATE secrets SET sealed = ? WHERE id = ?').run(parts.join('.'), s.id);
+    expect(opensWithKey(env, s.id)).toBeNull();
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const mark = api.requests.length;
+      const first = await env.call(`/api/dashboards/${dash}/data/orders`, { cookie });
+      expect(first.status).toBe(200);
+      expect(first.json).toMatchObject({ error: UNDECRYPTABLE, lasting: true });
+      const second = await env.data(dash, 'orders', cookie);
+      expect(second).toMatchObject({ error: UNDECRYPTABLE, lasting: true });
+      // Refused up front: not even an anonymous request went out.
+      expect(api.requests.length).toBe(mark);
+      const about = warn.mock.calls.filter((args) => args.join(' ').includes(s.id));
+      expect(about).toEqual([
+        [`[patchbay] secret ${s.id} cannot be decrypted with the configured SECRETS_KEY`],
+      ]);
+      v.assertAbsent(warn.mock.calls, first.text, second);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('a row that stops opening between two hops gets the same message and warning', async () => {
+    const cookie = await env.login('between-hops@example.com');
+    const v = createCanary();
+    const s = await env.secret(cookie, { value: v.value });
+    const dash = await env.dashboard(cookie);
+    await env.ops(dash, cookie, [addDataset(http('moved', '/v1/redirect-after-hook', [s.id]))]);
+    // Still a binding the redirect target matches, but no longer the one the value was sealed with.
+    betweenHops = () => {
+      env.deps.db.prepare("UPDATE secrets SET path_prefix = '/' WHERE id = ?").run(s.id);
+    };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const mark = api.requests.length;
+      const res = await env.call(`/api/dashboards/${dash}/data/moved`, { cookie });
+      expect(res.json).toMatchObject({ error: UNDECRYPTABLE, lasting: true });
+      // The first hop passed the up-front check and went out; the redirect was never followed.
+      expect(api.requests.slice(mark).map((r) => [r.url, r.headers.authorization])).toEqual([
+        ['/v1/redirect-after-hook', `Bearer ${v.value}`],
+      ]);
+      const about = warn.mock.calls.filter((args) => args.join(' ').includes(s.id));
+      expect(about).toEqual([
+        [`[patchbay] secret ${s.id} cannot be decrypted with the configured SECRETS_KEY`],
+      ]);
+      v.assertAbsent(warn.mock.calls, res.text);
+    } finally {
+      betweenHops = null;
+      warn.mockRestore();
+    }
+  });
+
+  it('a row whose binding the AAD refuses takes the undecryptable path', async () => {
+    // Only a hand-edited database holds such a row: the API validates every binding field.
+    const cookie = await env.login('aad-refused@example.com');
+    const v = createCanary();
+    const s = await env.secret(cookie, { placement: 'header', paramName: 'X-API-Key', value: v.value });
+    const dash = await env.dashboard(cookie);
+    await env.ops(dash, cookie, [addDataset(http('orders', '/v1/orders', [s.id]))]);
+    env.deps.db.prepare("UPDATE secrets SET param_name = 'X-API-Key\u0001' WHERE id = ?").run(s.id);
+    expect(() => opensWithKey(env, s.id)).toThrow(TypeError);
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const mark = api.requests.length;
+      for (let i = 0; i < 2; i += 1) {
+        const res = await env.call(`/api/dashboards/${dash}/data/orders`, { cookie });
+        expect(res.status, res.text).toBe(200);
+        expect(res.json).toMatchObject({ error: UNDECRYPTABLE, lasting: true });
+      }
+      expect(api.requests.length).toBe(mark);
+      expect(warn.mock.calls.filter((args) => args.join(' ').includes(s.id))).toHaveLength(1);
+      v.assertAbsent(warn.mock.calls);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('an echoed secret never leaves the fetch', async () => {
+    const cookie = await env.login('echoed@example.com');
+    const owner = env.deps.users.upsert({ email: 'echoed@example.com', name: 'E' });
+    const v = createCanary();
+    const s = await env.secret(cookie, { value: v.value });
+    const dash = await env.dashboard(cookie);
+    await env.ops(dash, cookie, [
+      addDataset(http('body', '/v1/echo-body', [s.id])),
+      addDataset(http('header', '/v1/echo-header', [s.id])),
+      addDataset(http('location', '/v1/echo-location', [s.id])),
+    ]);
+    const datasets = (await env.deps.store.readDoc(dash))!.datasets;
+    const logs: string[] = [];
+    const capture = (...args: unknown[]) => {
+      logs.push(args.map((a) => (typeof a === 'string' ? a : inspect(a, { depth: 8 }))).join(' '));
+    };
+    const spies = [
+      ...(['log', 'info', 'warn', 'error', 'debug'] as const).map((m) =>
+        vi.spyOn(console, m).mockImplementation(capture),
+      ),
+      vi.spyOn(process.stdout, 'write').mockImplementation(((chunk: unknown) => {
+        logs.push(String(chunk));
+        return true;
+      }) as never),
+      vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: unknown) => {
+        logs.push(String(chunk));
+        return true;
+      }) as never),
+    ];
+    const markApi = api.requests.length;
+    const markOther = other.requests.length;
+    const outputs: unknown[] = [];
+    try {
+      for (const [id, error] of [
+        ['body', 'Upstream responded 500'],
+        ['header', 'Upstream responded 500'],
+        [
+          'location',
+          `The API redirected to another address. Credentials are only sent to ${api.origin}/v1/, so the request was stopped.`,
+        ],
+      ] as const) {
+        const dataset = datasets.find((d) => d.id === id)!;
+        // The dataset error as DataService returns it, then the same request again (from its cache or fetched
+        // anew), then the page's own request with its headers.
+        const resolved = await env.deps.data.resolve({ id: dash, ownerId: owner.id }, dataset);
+        const again = await env.deps.data.resolve({ id: dash, ownerId: owner.id }, dataset);
+        const page = await env.call(`/api/dashboards/${dash}/data/${id}`, { cookie });
+        expect(resolved.error, id).toBe(error);
+        expect(again.error, id).toBe(error);
+        expect(page.json.error, id).toBe(error);
+        outputs.push(resolved, again, page.text, env.seen.at(-1));
+      }
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+    // The upstream really received the value on every request, so each answer did echo it.
+    const sent = api.requests.slice(markApi);
+    expect(sent.length).toBeGreaterThanOrEqual(3);
+    expect(sent.every((r) => r.headers.authorization === `Bearer ${v.value}`)).toBe(true);
+    expect(other.requests.slice(markOther)).toEqual([]);
+    v.assertAbsent(...outputs, ...logs);
+  });
+
+  it('records use at most once a minute', async () => {
+    const cookie = await env.login('used@example.com');
+    const s = await env.secret(cookie);
+    const dash = await env.dashboard(cookie);
+    await env.ops(dash, cookie, [
+      addDataset(http('a', '/v1/orders?use=a', [s.id])),
+      addDataset(http('b', '/v1/orders?use=b', [s.id])),
+    ]);
+    const lastUsed = () =>
+      (
+        env.deps.db.prepare('SELECT last_used_at FROM secrets WHERE id = ?').get(s.id) as {
+          last_used_at: string | null;
+        }
+      ).last_used_at;
+    expect(lastUsed()).toBeNull();
+    const mark = api.requests.length;
+    expect((await env.data(dash, 'a', cookie)).error).toBeUndefined();
+    const first = lastUsed();
+    expect(first).toBeTruthy();
+    // Later by more than the clock's resolution, so a second write would show.
+    await new Promise((r) => setTimeout(r, 10));
+    expect((await env.data(dash, 'b', cookie)).error).toBeUndefined();
+    // Both loads fetched with the secret, and only the first one wrote.
+    expect(api.requests.slice(mark).map((r) => r.url)).toEqual(['/v1/orders?use=a', '/v1/orders?use=b']);
+    expect(lastUsed()).toBe(first);
+    // Once the last write is older than a minute, the next use writes again.
+    env.deps.db
+      .prepare("UPDATE secrets SET last_used_at = '2000-01-01T00:00:00.000Z' WHERE id = ?")
+      .run(s.id);
+    expect((await env.data(dash, 'a', cookie)).error).toBeUndefined();
+    expect(lastUsed()).not.toBe('2000-01-01T00:00:00.000Z');
+    expect(Date.parse(lastUsed()!)).toBeGreaterThanOrEqual(Date.parse(first!));
   });
 });
 

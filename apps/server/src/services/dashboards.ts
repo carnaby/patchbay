@@ -3,7 +3,7 @@
  * MCP server call into this class, so there is exactly one place that decides
  * who may see or change what.
  */
-import { staticHttpCredential } from '@carnaby/vault';
+import { isSecretError, vaultHttpCredential } from '@carnaby/vault';
 import {
   type Actor,
   applyOps,
@@ -57,7 +57,7 @@ import {
   type VersionInfo,
   type Visibility,
 } from '@patchbay/core';
-import type { Secrets } from '../auth/secrets.ts';
+import type { Secrets, SecretUse } from '../auth/secrets.ts';
 import type { UserRow, Users } from '../auth/users.ts';
 import { unknownConnectorMessage } from '../connectors/registry.ts';
 import { now } from '../db.ts';
@@ -1707,10 +1707,11 @@ export class DashboardService {
   }
 
   /**
-   * The decrypted credentials of a dataset, resolved against the dashboard's owner: never against the viewer, the
-   * editor or the agent asking. Throws an HttpError with a generic message, and a dataset whose secrets cannot all
-   * be resolved is never fetched without them. Every refusal is lasting: the owner or the operator must change a
-   * secret or a setting first.
+   * The credentials of a dataset, resolved against the dashboard's owner: never against the viewer, the editor or
+   * the agent asking. Throws an HttpError with a generic message, and a dataset whose secrets cannot all be resolved
+   * is never fetched without them. Every refusal is lasting: the owner or the operator must change a secret or a
+   * setting first. No value is returned: each provider asks the vault on every hop, which decrypts only for a hop
+   * inside the binding.
    */
   async credentialsFor(target: DashboardTarget, dataset: Dataset): Promise<Credential[]> {
     const ids = sourceSecretIds(dataset.source);
@@ -1718,39 +1719,72 @@ export class DashboardService {
     const ownerId = target.ownerId;
     if (ownerId === null) throw lastingError(403, CREDENTIAL_ERRORS.unavailable);
     if (!this.mayUseSecrets(ownerId)) throw lastingError(403, CREDENTIAL_ERRORS.off);
-    const unsealed = ids.map((id) => this.secrets.unseal(ownerId, id));
-    const found = unsealed.filter((u) => u !== null);
+    const store = this.secrets.storeFor(ownerId);
+    const rows = await Promise.all(ids.map((id) => store.get(id)));
+    const found = rows.filter((r) => r !== null);
     if (found.length !== ids.length) throw lastingError(403, CREDENTIAL_ERRORS.unavailable);
     const url = dataset.source.url;
-    if (found.some((u) => !bindingMatches(u.info, url).ok)) throw lastingError(403, CREDENTIAL_ERRORS.bound);
-    for (const u of found) {
-      if (u.value !== null) continue;
-      if (!this.undecryptableLogged.has(u.info.id)) {
-        this.undecryptableLogged.add(u.info.id);
-        console.warn(`[patchbay] secret ${u.info.id} cannot be decrypted with the configured SECRETS_KEY`);
+    // The store only holds http bindings; anything else could never be sent here either.
+    const bindings = found.map((r) => r.binding).filter((b) => b.kind === 'http');
+    if (bindings.length !== found.length || bindings.some((b) => !bindingMatches(b, url).ok))
+      throw lastingError(403, CREDENTIAL_ERRORS.bound);
+    const resolver = this.secrets.resolverFor(ownerId);
+    const use: SecretUse = { dashboardId: target.id, datasetId: dataset.id };
+    // Opened once up front, so a damaged ciphertext or a changed row is refused before any request; the value is
+    // dropped at once (it is resolved again per hop).
+    for (const row of found) {
+      try {
+        await resolver.resolveForHttp(row.ref, url, use);
+      } catch (e) {
+        throw this.credentialRefusal(row.ref, e);
       }
-      throw lastingError(403, CREDENTIAL_ERRORS.undecryptable);
     }
-    if (placementConflict(found.map((u) => u.info))) throw lastingError(403, CREDENTIAL_ERRORS.conflict);
-    for (const u of found) this.secrets.markUsed(u.info);
-    // The decrypted value rides in a provider that checks the binding again on every hop, so a redirect never
-    // carries it outside the binding. Interim: a vault resolver that decrypts per hop is to replace it.
-    return found.map((u) => ({
-      id: u.info.id,
-      revision: u.revision,
-      label: bindingLabel(u.info),
-      provider: staticHttpCredential({
-        ref: u.info.id,
-        value: u.value!,
-        binding: {
-          kind: 'http',
-          origin: u.info.origin,
-          pathPrefix: u.info.pathPrefix,
-          placement: u.info.placement,
-          paramName: u.info.paramName,
+    // Only whether two collide matters here (the message is generic), so the id stands in for the name.
+    if (placementConflict(bindings.map((b, i) => ({ ...b, name: found[i]!.id }))))
+      throw lastingError(403, CREDENTIAL_ERRORS.conflict);
+    return found.map((row, i) => {
+      const provider = vaultHttpCredential({ resolver, ref: row.ref, use });
+      return {
+        id: row.id,
+        revision: row.revision,
+        label: bindingLabel(bindings[i]!),
+        // A row that stopped opening between the check and a hop gets the same once-per-secret warning.
+        provider: async (hop: URL) => {
+          try {
+            return await provider(hop);
+          } catch (e) {
+            if (isSecretError(e) && e.code === 'SECRET_UNREADABLE') this.warnUndecryptable(row.ref);
+            throw e;
+          }
         },
-      }),
-    }));
+      };
+    });
+  }
+
+  /** The lasting refusal for a secret the up-front check could not use; anything else is not a secret matter. */
+  private credentialRefusal(id: string, e: unknown): unknown {
+    if (!isSecretError(e)) return e;
+    switch (e.code) {
+      case 'SECRET_UNREADABLE':
+        this.warnUndecryptable(id);
+        return lastingError(403, CREDENTIAL_ERRORS.undecryptable);
+      case 'SECRET_NOT_FOUND':
+        // Deleted since the read above.
+        return lastingError(403, CREDENTIAL_ERRORS.unavailable);
+      case 'SECRET_BINDING_MISMATCH':
+        return lastingError(403, CREDENTIAL_ERRORS.bound);
+      case 'SECRETS_DISABLED':
+        return lastingError(403, CREDENTIAL_ERRORS.off);
+    }
+    // A code a later vault version adds: still never sent without its credential.
+    return lastingError(403, CREDENTIAL_ERRORS.unavailable);
+  }
+
+  /** Once per secret per process: a dashboard refreshing every second must not flood the log. */
+  private warnUndecryptable(id: string) {
+    if (this.undecryptableLogged.has(id)) return;
+    this.undecryptableLogged.add(id);
+    console.warn(`[patchbay] secret ${id} cannot be decrypted with the configured SECRETS_KEY`);
   }
 
   /**
