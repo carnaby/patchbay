@@ -9,11 +9,12 @@ import {
   SecretBindingInputError,
   type ValueIssue,
 } from '@carnaby/vault/binding';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   applyOps,
   BindingError,
   bindingMatches,
+  bindingMismatchMessage,
   credentialLikeParams,
   type DashboardDoc,
   DatasetSchema,
@@ -32,6 +33,38 @@ import {
   secretValueIssue,
   sourceParameterIds,
 } from './index.ts';
+
+// Lets one test make the package answer with a code this version does not know.
+const unknownCode = vi.hoisted(() => ({ value: null as string | null }));
+vi.mock('@carnaby/vault/binding', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@carnaby/vault/binding')>();
+  return {
+    ...actual,
+    secretParamIssue: (...args: Parameters<typeof actual.secretParamIssue>) =>
+      unknownCode.value ?? actual.secretParamIssue(...args),
+    secretValueIssue: (...args: Parameters<typeof actual.secretValueIssue>) =>
+      unknownCode.value ?? actual.secretValueIssue(...args),
+  };
+});
+
+describe('an unknown package code', () => {
+  it('is refused, never read as "no issue"', () => {
+    const refusal = 'This value cannot be used for a secret.';
+    unknownCode.value = 'a_code_from_a_newer_release';
+    try {
+      expect(secretParamIssue('header', 'X-Key')).toBe(refusal);
+      expect(secretValueIssue('long-enough-value', 'header')).toBe(refusal);
+      expect(
+        bindingMismatchMessage(
+          { origin: 'https://a.example', pathPrefix: '/', name: 'k' },
+          'a_code_from_a_newer_release' as never,
+        ),
+      ).toBe(refusal);
+    } finally {
+      unknownCode.value = null;
+    }
+  });
+});
 
 // Every code the package can return. A Record must name each key of the union exactly once, so a code added to the
 // package fails the typecheck here until the message table covers it.

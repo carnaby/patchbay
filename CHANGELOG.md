@@ -13,8 +13,7 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
   this source are not available._**
 - Fetching URLs for http and feed sources and sealing secrets now use the shared `@carnaby/safe-fetch` and
   `@carnaby/vault` packages. Behaviour that follows from it:
-  - The request timeout covers the whole request including redirects (10 s by default), and a request that runs out
-    of time is a transient error, not a lasting one.
+  - The request timeout covers the whole request including redirects (10 s by default).
   - A secret can no longer be sent as the `Authorization`, `Cookie`, `Set-Cookie` or `Sec-*` header (use the Bearer
     placement for `Authorization`), and values must be plain ASCII.
   - `ALLOW_PRIVATE_HOSTS` accepts `host:port` and `ip:port` entries (that port only). A name entry never reaches

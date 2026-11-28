@@ -13,7 +13,6 @@ import type { PrivateHosts } from '@carnaby/safe-fetch';
 
 export {
   canonicalIp,
-  METADATA_ADDRESSES,
   type PrivateHosts,
   PrivateHostsError,
   parsePrivateHosts,

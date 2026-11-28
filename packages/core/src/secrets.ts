@@ -105,6 +105,14 @@ export function parseBinding(input: string, options: { privateHosts?: boolean } 
   return binding;
 }
 
+/**
+ * The `default` of the exhaustive switches below. Passing the `never` keeps the typecheck failing when a package
+ * release adds a code; at runtime an unknown code is refused, never read as "no issue".
+ */
+function refuseUnknown(_code: never): string {
+  return 'This value cannot be used for a secret.';
+}
+
 const HTTPS_ONLY = 'Secrets are only sent to https:// addresses';
 
 const BINDING_MESSAGES: Record<BindingInputIssue, string> = {
@@ -162,6 +170,8 @@ export function bindingMismatchMessage(
       return `Secret "${secret.name}" is only sent to ${where}; paths with encoded slashes, backslashes, percent signs or semicolons, invalid escapes, ";" dot segments or look-alike dots and slashes are refused.`;
     case 'param':
       return `The URL already has a "${secret.paramName}" query parameter, which secret "${secret.name}" adds itself. Remove it from the URL.`;
+    default:
+      return refuseUnknown(reason);
   }
 }
 
@@ -190,6 +200,8 @@ export function secretParamIssue(
         : `The header "${paramName}" cannot carry a secret`;
     case 'query_name_invalid':
       return 'Query parameter names are 1-64 characters of A-Z, a-z, 0-9 and _.~-';
+    default:
+      return refuseUnknown(issue);
   }
 }
 
@@ -214,6 +226,8 @@ export function secretValueIssue(value: string, placement: SecretPlacement): str
       return 'Paste only the token, without "Bearer"';
     case 'value_not_printable_ascii':
       return 'Values must be plain ASCII characters';
+    default:
+      return refuseUnknown(issue);
   }
 }
 

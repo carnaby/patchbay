@@ -38,7 +38,6 @@ export const URL_MESSAGES = {
   privateOff: 'URLs pointing to private or local networks are not allowed',
   notListed: (host: string) =>
     `${host} is not covered by this server's ALLOW_PRIVATE_HOSTS. Private addresses, plain http:// and ports other than 443 work only for the hosts listed there.`,
-  downgrade: 'The address redirected from https:// to http://, so the request was stopped.',
   postRedirect:
     'The API answered the POST with a redirect to another address; Patchbay does not resend the body. Use the final address.',
 } as const;
