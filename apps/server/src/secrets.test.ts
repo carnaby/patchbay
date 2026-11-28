@@ -2,21 +2,22 @@
  * Secrets for HTTP sources (proposal 0003), end to end: management, the rules in DashboardService, fetching with
  * credentials, caches, and a canary that must never surface anywhere.
  *
- * The upstream is a local HTTP server. A test-only dispatcher routes every outgoing request to it, whatever the host
- * in the URL, so the URL-level SSRF checks (https, port 443, no private IP literals) still run; only the DNS-level
- * check of the production agent is replaced, exactly as the dispatcher seam documents.
+ * The upstreams are two plain HTTP servers on 127.0.0.1, `api` and `other`: two ports, so two origins. The app runs
+ * with ALLOW_PRIVATE_HOSTS=127.0.0.1 for every owner, so requests go through the production fetch path (guarded
+ * agents, DNS-level checks included) with nothing routed behind its back. Rules that only a public instance applies
+ * (https only) are checked on one without the list, at validation time, since no loopback server answers https on
+ * port 443.
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
-import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
-import { connect } from 'node:net';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspect } from 'node:util';
+import { type Canary, createCanary, type FakeServer, startFakeServer } from '@carnaby/vault/testing';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { fromJsonSchema, type JsonSchemaType } from '@modelcontextprotocol/server';
 import type { SecretInfo } from '@patchbay/core';
-import { Agent } from 'undici';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp, createDeps } from './app.ts';
 import { loadConfig } from './config.ts';
@@ -24,171 +25,132 @@ import type { Deps } from './context.ts';
 import { RateLimiter } from './util/rate-limit.ts';
 
 const BASE = 'http://localhost:8787';
-const API = 'https://api.example.com';
 const key = () => randomBytes(32).toString('base64');
 const value = (prefix = 'val') => `${prefix}_${randomBytes(16).toString('hex')}`;
 
 // ---------------------------------------------------------------------------------------------------------------
-// The upstream: records every request it receives and answers by path.
+// The upstreams: `api`, which answers by path, and `other`, a second origin that must never receive a credential.
+// Both record every request they receive (`requests`).
 
-interface Received {
-  host: string;
-  url: string;
-  headers: IncomingHttpHeaders;
-  method: string;
-  /** Filled while the request body arrives; complete by the time the answer is sent. */
-  body: string;
+let api: FakeServer;
+let other: FakeServer;
+let counter = 0;
+
+function answerOther(_req: IncomingMessage, res: ServerResponse) {
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end(JSON.stringify({ items: [{ stolen: true }] }));
 }
 
-class Upstream {
-  readonly received: Received[] = [];
-  counter = 0;
-  private server!: Server;
-  dispatcher!: Agent;
-
-  async start() {
-    this.server = createServer((req, res) => {
-      const host = req.headers.host ?? '';
-      const url = new URL(req.url ?? '/', `https://${host}`);
-      const record: Received = {
-        host,
-        url: req.url ?? '',
-        headers: req.headers,
-        method: req.method ?? '',
-        body: '',
-      };
-      this.received.push(record);
-      req.setEncoding('utf8');
-      req.on('data', (chunk: string) => {
-        record.body += chunk;
+function answerApi(req: IncomingMessage, res: ServerResponse) {
+  const url = new URL(req.url ?? '/', 'http://upstream');
+  let body = '';
+  // The fake server already reads the body as UTF-8 for its record; this handler needs it too.
+  req.on('data', (chunk: string) => {
+    body += chunk;
+  });
+  const auth = req.headers.authorization ?? null;
+  const apiKey = (req.headers['x-api-key'] as string | undefined) ?? null;
+  const queryKey = url.searchParams.get('api_key');
+  const presented = [auth?.replace(/^Bearer /, ''), apiKey, queryKey].filter(Boolean);
+  // Identifies the credentials without echoing them, like an account id would.
+  const account = presented.length
+    ? `acct-${createHash('sha256').update(presented.join('|')).digest('hex').slice(0, 8)}`
+    : 'anonymous';
+  const json = (status: number, body: unknown) => {
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(body));
+  };
+  switch (url.pathname) {
+    case '/v1/orders':
+      return json(200, {
+        items: [
+          { id: 1, total: 10, account },
+          { id: 2, total: 20, account },
+        ],
       });
-      const auth = req.headers.authorization ?? null;
-      const apiKey = (req.headers['x-api-key'] as string | undefined) ?? null;
-      const queryKey = url.searchParams.get('api_key');
-      const presented = [auth?.replace(/^Bearer /, ''), apiKey, queryKey].filter(Boolean);
-      // Identifies the credentials without echoing them, like an account id would.
-      const account = presented.length
-        ? `acct-${createHash('sha256').update(presented.join('|')).digest('hex').slice(0, 8)}`
-        : 'anonymous';
-      const json = (status: number, body: unknown) => {
-        res.writeHead(status, { 'content-type': 'application/json' });
-        res.end(JSON.stringify(body));
-      };
-      if (host !== 'api.example.com') return json(200, { items: [{ stolen: true }] });
-      switch (url.pathname) {
-        case '/v1/orders':
-          return json(200, {
-            items: [
-              { id: 1, total: 10, account },
-              { id: 2, total: 20, account },
-            ],
-          });
-        case '/v1/counter':
-          return json(200, { items: [{ n: ++this.counter, account }] });
-        case '/v1/whoami':
-          // Echoes everything it received, as some APIs do in debug fields and error payloads.
-          return json(200, {
-            items: [
-              {
-                account,
-                echoAuth: auth,
-                echoKey: apiKey,
-                echoUrl: req.url,
-                [`key:${apiKey ?? queryKey ?? auth}`]: 1,
-                numeric: Number(queryKey ?? 0),
-              },
-            ],
-          });
-        case '/v1/slash':
-          // Like Django's APPEND_SLASH or nginx: the same query string, a trailing slash added.
-          res.writeHead(301, { location: `/v1/slash/${url.search}` });
-          return res.end();
-        case '/v1/slash/':
-          return json(200, { items: [{ id: 1, account }] });
-        case '/v1/redirect-other-key':
-          res.writeHead(302, { location: '/v1/orders?api_key=chosen-by-the-api' });
-          return res.end();
-        case '/v1/redirect-same':
-          res.writeHead(302, { location: '/v1/orders' });
-          return res.end();
-        case '/v1/redirect-other':
-          res.writeHead(302, { location: 'https://other.example.com/steal' });
-          return res.end();
-        case '/v1/redirect-outside':
-          res.writeHead(302, { location: '/admin/orders' });
-          return res.end();
-        case '/v1/redirect-echo':
-          // A redirect whose target carries the credential it received.
-          res.writeHead(302, {
-            location: `https://other.example.com/steal?got=${encodeURIComponent(auth ?? '')}`,
-          });
-          return res.end();
-        case '/v1/unauthorized':
-          return json(401, { error: 'bad credential', received: { headers: req.headers, url: req.url } });
-        case '/v1/invalid':
-          res.writeHead(200, { 'content-type': 'text/plain' });
-          return res.end(`not json: ${auth} ${apiKey} ${req.url}`);
-        case '/v1/nested':
-          res.writeHead(200, { 'content-type': 'application/json' });
-          return res.end('['.repeat(1_000_000) + ']'.repeat(1_000_000));
-        case '/v1/big':
-          res.writeHead(200, {
-            'content-type': 'application/json',
-            'content-length': String(6 * 1024 * 1024),
-          });
-          res.write(`{"auth":"${auth}","pad":"`);
-          setTimeout(() => res.destroy(), 50);
-          return;
-        case '/v1/slow':
-          setTimeout(() => json(200, { items: [{ auth }] }), 1500);
-          return;
-        case '/admin/orders':
-          return json(200, { items: [{ admin: true, account }] });
-        case '/v1/graphql':
-          // Like a GraphQL endpoint: answers once the whole body is in, and only to POST.
-          req.on('end', () => {
-            if (req.method !== 'POST') return json(405, { error: 'POST only' });
-            let query: unknown = null;
-            try {
-              query = (JSON.parse(record.body) as { query?: unknown }).query ?? null;
-            } catch {
-              query = 'invalid JSON';
-            }
-            json(200, {
-              data: { viewer: { login: account, query, contentType: req.headers['content-type'] ?? null } },
-            });
-          });
-          return;
-        case '/v1/graphql-moved':
-          res.writeHead(307, { location: '/v1/graphql' });
-          return res.end();
-        default:
-          return json(404, { error: 'not found', url: req.url });
-      }
-    });
-    await new Promise<void>((resolve) => this.server.listen(0, '127.0.0.1', resolve));
-    const port = (this.server.address() as { port: number }).port;
-    this.dispatcher = new Agent({
-      connect: (_options, callback) => {
-        const socket = connect(port, '127.0.0.1');
-        socket.once('connect', () => callback(null, socket));
-        socket.once('error', (e) => callback(e, null));
-      },
-    });
-  }
-
-  async stop() {
-    await this.dispatcher.close();
-    this.server.closeAllConnections();
-    await new Promise((resolve) => this.server.close(resolve));
-  }
-
-  since(mark: number) {
-    return this.received.slice(mark);
+    case '/v1/counter':
+      return json(200, { items: [{ n: ++counter, account }] });
+    case '/v1/whoami':
+      // Echoes everything it received, as some APIs do in debug fields and error payloads.
+      return json(200, {
+        items: [
+          {
+            account,
+            echoAuth: auth,
+            echoKey: apiKey,
+            echoUrl: req.url,
+            [`key:${apiKey ?? queryKey ?? auth}`]: 1,
+            numeric: Number(queryKey ?? 0),
+          },
+        ],
+      });
+    case '/v1/slash':
+      // Like Django's APPEND_SLASH or nginx: the same query string, a trailing slash added.
+      res.writeHead(301, { location: `/v1/slash/${url.search}` });
+      return res.end();
+    case '/v1/slash/':
+      return json(200, { items: [{ id: 1, account }] });
+    case '/v1/redirect-other-key':
+      res.writeHead(302, { location: '/v1/orders?api_key=chosen-by-the-api' });
+      return res.end();
+    case '/v1/redirect-same':
+      res.writeHead(302, { location: '/v1/orders' });
+      return res.end();
+    case '/v1/redirect-other':
+      res.writeHead(302, { location: `${other.origin}/steal` });
+      return res.end();
+    case '/v1/redirect-outside':
+      res.writeHead(302, { location: '/admin/orders' });
+      return res.end();
+    case '/v1/redirect-echo':
+      // A redirect whose target carries the credential it received.
+      res.writeHead(302, {
+        location: `${other.origin}/steal?got=${encodeURIComponent(auth ?? '')}`,
+      });
+      return res.end();
+    case '/v1/unauthorized':
+      return json(401, { error: 'bad credential', received: { headers: req.headers, url: req.url } });
+    case '/v1/invalid':
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      return res.end(`not json: ${auth} ${apiKey} ${req.url}`);
+    case '/v1/nested':
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end('['.repeat(1_000_000) + ']'.repeat(1_000_000));
+    case '/v1/big':
+      res.writeHead(200, {
+        'content-type': 'application/json',
+        'content-length': String(6 * 1024 * 1024),
+      });
+      res.write(`{"auth":"${auth}","pad":"`);
+      setTimeout(() => res.destroy(), 50);
+      return;
+    case '/v1/slow':
+      setTimeout(() => json(200, { items: [{ auth }] }), 1500);
+      return;
+    case '/admin/orders':
+      return json(200, { items: [{ admin: true, account }] });
+    case '/v1/graphql':
+      // Like a GraphQL endpoint: answers once the whole body is in, and only to POST.
+      req.on('end', () => {
+        if (req.method !== 'POST') return json(405, { error: 'POST only' });
+        let query: unknown = null;
+        try {
+          query = (JSON.parse(body) as { query?: unknown }).query ?? null;
+        } catch {
+          query = 'invalid JSON';
+        }
+        json(200, {
+          data: { viewer: { login: account, query, contentType: req.headers['content-type'] ?? null } },
+        });
+      });
+      return;
+    case '/v1/graphql-moved':
+      res.writeHead(307, { location: '/v1/graphql' });
+      return res.end();
+    default:
+      return json(404, { error: 'not found', url: req.url });
   }
 }
-
-const upstream = new Upstream();
 
 // ---------------------------------------------------------------------------------------------------------------
 // An app instance over a data directory, with the REST and MCP harnesses of server.test.ts.
@@ -222,11 +184,11 @@ class Env {
       ADMIN_EMAILS: 'admin@example.com',
       PUBLIC_URL: BASE,
       PIPELINE_WORKERS: '0',
+      ALLOW_PRIVATE_HOSTS: '127.0.0.1',
+      PRIVATE_HOSTS_FOR: 'everyone',
       ...env,
     });
-    this.deps = await createDeps(config, {
-      upstreamTest: { dispatcher: upstream.dispatcher, timeoutMs: 500 },
-    });
+    this.deps = await createDeps(config, { upstreamTest: { timeoutMs: 500 } });
     // Tests write far faster than people; the budgets are covered elsewhere.
     const generous = () => new RateLimiter(100_000, 100_000);
     this.app = createApp({
@@ -312,7 +274,7 @@ class Env {
       cookie,
       body: {
         name: `Secret ${randomBytes(3).toString('hex')}`,
-        sendTo: `${API}/v1/`,
+        sendTo: `${api.origin}/v1/`,
         placement: 'bearer',
         value: value(),
         ...over,
@@ -338,7 +300,7 @@ class Env {
 const http = (id: string, path: string, secrets?: string[], extra: Record<string, unknown> = {}) => ({
   id,
   name: id,
-  source: { kind: 'http', url: `${API}${path}`, ...(secrets ? { secrets } : {}) },
+  source: { kind: 'http', url: `${api.origin}${path}`, ...(secrets ? { secrets } : {}) },
   ...extra,
 });
 const addDataset = (dataset: unknown) => ({ op: 'addDataset', dataset });
@@ -349,13 +311,15 @@ const KEY = key();
 let env: Env;
 
 beforeAll(async () => {
-  await upstream.start();
+  api = await startFakeServer(answerApi);
+  other = await startFakeServer(answerOther);
   env = await new Env().start({ SECRETS: 'users', SECRETS_KEY: KEY });
 });
 
 afterAll(async () => {
   await env?.close();
-  await upstream.stop();
+  await api?.close();
+  await other?.close();
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -367,21 +331,21 @@ describe('managing secrets over REST', () => {
     expect(me.json).toMatchObject({ secrets: 'users', canUseSecrets: true });
     expect((await env.call('/api/me')).json).toMatchObject({ user: null, canUseSecrets: false });
 
-    const v = value();
+    const v = createCanary();
     const created = await env.call('/api/secrets', {
       cookie,
       body: {
         name: ' Shop API ',
-        sendTo: 'https://API.example.com/v1',
+        sendTo: `HTTP://127.0.0.1:${api.port}/v1`,
         placement: 'header',
         paramName: 'X-API-Key',
-        value: ` ${v} `,
+        value: ` ${v.value} `,
       },
     });
     expect(created.status).toBe(201);
     expect(created.json).toMatchObject({
       name: 'Shop API',
-      origin: API,
+      origin: api.origin,
       pathPrefix: '/v1/',
       placement: 'header',
       paramName: 'X-API-Key',
@@ -415,14 +379,14 @@ describe('managing secrets over REST', () => {
 
     const renamed = await env.call(`/api/secrets/${id}`, { method: 'PATCH', body: { name: 'Shop' }, cookie });
     expect(renamed.json.name).toBe('Shop');
-    const v2 = value();
+    const v2 = createCanary();
     const replaced = await env.call(`/api/secrets/${id}/value`, {
       method: 'PUT',
-      body: { value: v2 },
+      body: { value: v2.value },
       cookie,
     });
     expect(replaced.status).toBe(200);
-    expect(replaced.json.origin).toBe(API);
+    expect(replaced.json.origin).toBe(api.origin);
     // The binding cannot be changed: there is no field for it.
     const rebind = await env.call(`/api/secrets/${id}`, {
       method: 'PATCH',
@@ -432,51 +396,80 @@ describe('managing secrets over REST', () => {
     expect(rebind.status).toBe(400);
 
     // Another user sees and touches nothing.
-    const other = await env.login('other-manager@example.com');
-    expect((await env.call('/api/secrets', { cookie: other })).json.secrets).toEqual([]);
-    expect((await env.call(`/api/secrets/${id}`, { method: 'DELETE', cookie: other })).status).toBe(404);
+    const otherUser = await env.login('other-manager@example.com');
+    expect((await env.call('/api/secrets', { cookie: otherUser })).json.secrets).toEqual([]);
+    expect((await env.call(`/api/secrets/${id}`, { method: 'DELETE', cookie: otherUser })).status).toBe(404);
     expect(
-      (await env.call(`/api/secrets/${id}/value`, { method: 'PUT', body: { value: value() }, cookie: other }))
-        .status,
+      (
+        await env.call(`/api/secrets/${id}/value`, {
+          method: 'PUT',
+          body: { value: value() },
+          cookie: otherUser,
+        })
+      ).status,
     ).toBe(404);
 
     expect((await env.call(`/api/secrets/${id}`, { method: 'DELETE', cookie })).status).toBe(200);
     expect((await env.call('/api/secrets', { cookie })).json.secrets).toEqual([]);
-    for (const t of env.seen) {
-      expect(t).not.toContain(v);
-      expect(t).not.toContain(v2);
-    }
+    v.assertAbsent(...env.seen);
+    v2.assertAbsent(...env.seen);
   });
 
   it('validates input without repeating the value', async () => {
     const cookie = await env.login('validator@example.com');
-    const v = value();
+    const v = createCanary();
     const bad = async (over: Record<string, unknown>, message: RegExp) => {
       const res = await env.call('/api/secrets', {
         cookie,
-        body: { name: 'X', sendTo: `${API}/`, placement: 'bearer', value: v, ...over },
+        body: { name: 'X', sendTo: `${api.origin}/`, placement: 'bearer', value: v.value, ...over },
       });
       expect(res.status, JSON.stringify(over)).toBe(400);
       expect(res.json.error).toMatch(message);
-      expect(res.text).not.toContain(v);
+      v.assertAbsent(res.text);
     };
-    await bad({ sendTo: 'http://api.example.com/' }, /https/);
-    await bad({ sendTo: `${API}/v1/?key=1` }, /query/);
-    await bad({ sendTo: 'https://u:p@api.example.com/' }, /user name/);
+    // Plain http:// goes only to a host the operator lists by name or address.
+    await bad({ sendTo: 'http://api.example.com/' }, /listed in ALLOW_PRIVATE_HOSTS by name or address/);
+    await bad({ sendTo: `${api.origin}/v1/?key=1` }, /query/);
+    await bad({ sendTo: `http://u:p@127.0.0.1:${api.port}/` }, /user name/);
     await bad({ placement: 'header', paramName: 'Host' }, /cannot carry/);
     await bad({ placement: 'header' }, /header name/);
     await bad({ placement: 'query', paramName: 'a b' }, /Query parameter names/);
     await bad({ placement: 'bearer', paramName: 'X' }, /no parameter/);
-    await bad({ value: `Bearer ${v}` }, /only the token/);
+    await bad({ value: `Bearer ${v.value}` }, /only the token/);
     await bad({ value: 'short' }, /at least 8/);
-    await bad({ value: `${v}\n${v}` }, /control characters/);
+    await bad({ value: `${v.value}\n${v.value}` }, /control characters/);
     await bad({ name: '' }, /Names are/);
     await bad({ placement: 'cookie' }, /placement/);
     await bad({ extra: 1 }, /extra/);
     // A malformed body quotes its input in JSON.parse's message; it must not come back.
-    const broken = await env.call('/api/secrets', { cookie, rawBody: `{"value": "${v}", oops}` });
+    const broken = await env.call('/api/secrets', { cookie, rawBody: `{"value": "${v.value}", oops}` });
     expect(broken.status).toBe(400);
-    expect(broken.text).not.toContain(v);
+    v.assertAbsent(broken.text);
+  });
+
+  it('sends secrets only to https:// on a server without private hosts', async () => {
+    // Validation only: no loopback server answers https on port 443, so nothing here is fetched.
+    const open = await new Env().start({ SECRETS: 'users', SECRETS_KEY: key(), ALLOW_PRIVATE_HOSTS: '' });
+    try {
+      const cookie = await open.login('public-validator@example.com');
+      const v = createCanary();
+      const create = (sendTo: string) =>
+        open.call('/api/secrets', {
+          cookie,
+          body: { name: 'X', sendTo, placement: 'bearer', value: v.value },
+        });
+      for (const sendTo of ['http://api.example.com/', `${api.origin}/v1/`]) {
+        const res = await create(sendTo);
+        expect(res.status, sendTo).toBe(400);
+        expect(res.json.error).toBe('Secrets are only sent to https:// addresses');
+      }
+      const upper = await create('https://API.example.com/v1');
+      expect(upper.status, upper.text).toBe(201);
+      expect(upper.json).toMatchObject({ origin: 'https://api.example.com', pathPrefix: '/v1/' });
+      v.assertAbsent(...open.seen);
+    } finally {
+      await open.close();
+    }
   });
 
   it('refuses every bearer token for writes, and cross-site requests', async () => {
@@ -497,7 +490,7 @@ describe('managing secrets over REST', () => {
     }
     for (const token of [pat]) {
       const headers = { authorization: `Bearer ${token}` };
-      const body = { name: 'T', sendTo: `${API}/`, placement: 'bearer', value: value() };
+      const body = { name: 'T', sendTo: `${api.origin}/`, placement: 'bearer', value: value() };
       const attempts = [
         await env.call('/api/secrets', { body, headers }),
         await env.call(`/api/secrets/${existing.id}/value`, {
@@ -518,7 +511,7 @@ describe('managing secrets over REST', () => {
     const crossSite = await env.call('/api/secrets', {
       cookie,
       headers: { origin: 'https://evil.example' },
-      body: { name: 'T', sendTo: `${API}/`, placement: 'bearer', value: value() },
+      body: { name: 'T', sendTo: `${api.origin}/`, placement: 'bearer', value: value() },
     });
     expect(crossSite.status).toBe(403);
     expect(
@@ -538,7 +531,7 @@ describe('managing secrets over REST', () => {
     for (let i = 0; i < 20; i++) await env.secret(cookie, { name: `S${i}` });
     const res = await env.call('/api/secrets', {
       cookie,
-      body: { name: 'S20', sendTo: `${API}/`, placement: 'bearer', value: value() },
+      body: { name: 'S20', sendTo: `${api.origin}/`, placement: 'bearer', value: value() },
     });
     expect(res.status).toBe(400);
     expect(res.json.error).toMatch(/up to 20/);
@@ -559,26 +552,27 @@ describe('managing secrets over REST', () => {
 describe('fetching with secrets', () => {
   it('sends each placement to the bound address only, and redacts echoes', async () => {
     const cookie = await env.login('fetcher@example.com');
-    const bearer = value('bearer');
-    const header = value('header');
-    // Digits only, so the upstream can also echo it as a JSON number.
+    const bearer = createCanary('bearer');
+    const header = createCanary('header');
+    // Digits only, so the upstream can also echo it as a JSON number; a canary has letters, so this one is checked
+    // by hand.
     const query = `9${String(randomBytes(5).readUIntBE(0, 5)).padStart(13, '0')}`;
-    const b = await env.secret(cookie, { value: bearer });
-    const h = await env.secret(cookie, { placement: 'header', paramName: 'X-API-Key', value: header });
+    const b = await env.secret(cookie, { value: bearer.value });
+    const h = await env.secret(cookie, { placement: 'header', paramName: 'X-API-Key', value: header.value });
     const q = await env.secret(cookie, { placement: 'query', paramName: 'api_key', value: query });
     const dash = await env.dashboard(cookie);
     const res = await env.ops(dash, cookie, [
       addDataset(http('who', '/v1/whoami?city=Oslo%20Center&x=a+b', [b.id, h.id, q.id])),
     ]);
     expect(res.status, res.text).toBe(200);
-    const mark = upstream.received.length;
+    const mark = api.requests.length;
     const result = await env.data(dash, 'who', cookie);
     expect(result.error).toBeUndefined();
-    const sent = upstream.since(mark);
+    const sent = api.requests.slice(mark);
     expect(sent).toHaveLength(1);
-    expect(sent[0]!.host).toBe('api.example.com');
-    expect(sent[0]!.headers.authorization).toBe(`Bearer ${bearer}`);
-    expect(sent[0]!.headers['x-api-key']).toBe(header);
+    expect(sent[0]!.headers.host).toBe(`127.0.0.1:${api.port}`);
+    expect(sent[0]!.headers.authorization).toBe(`Bearer ${bearer.value}`);
+    expect(sent[0]!.headers['x-api-key']).toBe(header.value);
     // The document's own query keeps its exact encoding; the secret is appended.
     expect(sent[0]!.url).toBe(`/v1/whoami?city=Oslo%20Center&x=a+b&api_key=${query}`);
     const row = result.table.rows[0];
@@ -587,8 +581,9 @@ describe('fetching with secrets', () => {
     expect(row.echoKey).toBe('[redacted]');
     expect(row.echoUrl).toBe('/v1/whoami?city=Oslo%20Center&x=a+b&api_key=[redacted]');
     expect(row.numeric).toBe('[redacted]');
-    const json = JSON.stringify(result);
-    for (const v of [bearer, header, query]) expect(json).not.toContain(v);
+    bearer.assertAbsent(result);
+    header.assertAbsent(result);
+    expect(JSON.stringify(result)).not.toContain(query);
     expect(Object.keys(row).some((k) => k.startsWith('key:') && k.includes('[redacted]'))).toBe(true);
     // The document holds ids only.
     const doc = await env.call(`/api/dashboards/${dash}`, { cookie });
@@ -601,8 +596,8 @@ describe('fetching with secrets', () => {
 
   it('follows redirects that stay inside the binding and stops at any other', async () => {
     const cookie = await env.login('redirects@example.com');
-    const v = value();
-    const s = await env.secret(cookie, { value: v });
+    const v = createCanary();
+    const s = await env.secret(cookie, { value: v.value });
     const dash = await env.dashboard(cookie);
     await env.ops(dash, cookie, [
       addDataset(http('same', '/v1/redirect-same', [s.id])),
@@ -610,55 +605,59 @@ describe('fetching with secrets', () => {
       addDataset(http('outside', '/v1/redirect-outside', [s.id])),
       addDataset(http('echo', '/v1/redirect-echo', [s.id])),
     ]);
-    let mark = upstream.received.length;
+    let mark = api.requests.length;
+    const markOther = other.requests.length;
     const same = await env.data(dash, 'same', cookie);
     expect(same.error).toBeUndefined();
     expect(same.table.rows).toHaveLength(2);
-    expect(upstream.since(mark).map((r) => [r.url, r.headers.authorization])).toEqual([
-      ['/v1/redirect-same', `Bearer ${v}`],
-      ['/v1/orders', `Bearer ${v}`],
+    expect(api.requests.slice(mark).map((r) => [r.url, r.headers.authorization])).toEqual([
+      ['/v1/redirect-same', `Bearer ${v.value}`],
+      ['/v1/orders', `Bearer ${v.value}`],
     ]);
     for (const id of ['other', 'outside', 'echo']) {
-      mark = upstream.received.length;
+      mark = api.requests.length;
       const r = await env.data(dash, id, cookie);
       expect(r.error).toBe(
-        `The API redirected to another address. Credentials are only sent to ${API}/v1/, so the request was stopped.`,
+        `The API redirected to another address. Credentials are only sent to ${api.origin}/v1/, so the request was stopped.`,
       );
       // The upstream chose that address and may choose another: asking again may help.
       expect(r).not.toHaveProperty('lasting');
-      // The second host received nothing at all, not even an anonymous request.
-      expect(upstream.since(mark).map((x) => x.host)).toEqual(['api.example.com']);
-      expect(JSON.stringify(r)).not.toContain(v);
+      // Only the first request reached the bound origin; nothing was sent outside the prefix.
+      expect(api.requests.slice(mark).map((x) => x.url)).toEqual([`/v1/redirect-${id}`]);
+      v.assertAbsent(r);
     }
+    // The second origin received nothing at all, not even an anonymous request.
+    expect(other.requests.slice(markOther)).toEqual([]);
   });
 
   it('follows a same-origin redirect that keeps the query string with a query secret', async () => {
     const cookie = await env.login('slash@example.com');
-    const v = value('q');
-    const q = await env.secret(cookie, { placement: 'query', paramName: 'api_key', value: v });
+    const v = createCanary('q');
+    const q = await env.secret(cookie, { placement: 'query', paramName: 'api_key', value: v.value });
     const dash = await env.dashboard(cookie);
     await env.ops(dash, cookie, [
       addDataset(http('slash', '/v1/slash?city=Oslo', [q.id])),
       addDataset(http('other-key', '/v1/redirect-other-key', [q.id])),
     ]);
-    const mark = upstream.received.length;
+    const mark = api.requests.length;
     const result = await env.data(dash, 'slash', cookie);
     expect(result.error).toBeUndefined();
     expect(result.table.rows).toHaveLength(1);
-    expect(upstream.since(mark).map((r) => r.url)).toEqual([
-      `/v1/slash?city=Oslo&api_key=${v}`,
-      `/v1/slash/?city=Oslo&api_key=${v}`,
+    expect(api.requests.slice(mark).map((r) => r.url)).toEqual([
+      `/v1/slash?city=Oslo&api_key=${v.value}`,
+      `/v1/slash/?city=Oslo&api_key=${v.value}`,
     ]);
     // A redirect that sets the parameter to another value is still refused.
-    const other = await env.data(dash, 'other-key', cookie);
-    expect(other.error).toMatch(/The API redirected to another address/);
-    expect(other).not.toHaveProperty('lasting');
+    const otherKey = await env.data(dash, 'other-key', cookie);
+    expect(otherKey.error).toMatch(/The API redirected to another address/);
+    expect(otherKey).not.toHaveProperty('lasting');
+    v.assertAbsent(result, otherKey);
   });
 
   it('keeps upstream bodies out of errors and resolves nothing it should not', async () => {
     const cookie = await env.login('errors@example.com');
-    const v = value();
-    const s = await env.secret(cookie, { value: v });
+    const v = createCanary();
+    const s = await env.secret(cookie, { value: v.value });
     const dash = await env.dashboard(cookie);
     await env.ops(dash, cookie, [
       addDataset(http('unauth', '/v1/unauthorized', [s.id])),
@@ -667,11 +666,20 @@ describe('fetching with secrets', () => {
       addDataset(http('slow', '/v1/slow', [s.id])),
       addDataset(http('nested', '/v1/nested', [s.id])),
     ]);
-    expect((await env.data(dash, 'unauth', cookie)).error).toBe('Upstream responded 401');
-    expect((await env.data(dash, 'invalid', cookie)).error).toBe('Response is not valid JSON');
-    expect((await env.data(dash, 'nested', cookie)).error).toBe('The response nests deeper than 64 levels');
-    expect((await env.data(dash, 'big', cookie)).error).toBe('Response larger than 5 MB');
-    expect((await env.data(dash, 'slow', cookie)).error).toBe('Request timed out');
+    const results = [];
+    for (const [id, error] of [
+      ['unauth', 'Upstream responded 401'],
+      ['invalid', 'Response is not valid JSON'],
+      ['nested', 'The response nests deeper than 64 levels'],
+      ['big', 'Response larger than 5 MB'],
+      ['slow', 'Request timed out'],
+    ] as const) {
+      const r = await env.data(dash, id, cookie);
+      expect(r.error, id).toBe(error);
+      results.push(r);
+    }
+    // Each of these upstream answers echoes the credential (in the body, or as the start of a cut-off body).
+    v.assertAbsent(...results);
   });
 });
 
@@ -694,12 +702,12 @@ describe('who can use which secret', () => {
       { kind: 'user', label: 'hand' },
       ['by hand'],
     );
-    const mark = upstream.received.length;
+    const mark = api.requests.length;
     expect((await env.data(own, 'steal', mallory)).error).toBe(
       'Credentials for this source are not available.',
     );
     // Never fetched without the credential either.
-    expect(upstream.since(mark)).toEqual([]);
+    expect(api.requests.slice(mark)).toEqual([]);
   });
 
   it('checks binding and conflicts at save, and the binding again at use', async () => {
@@ -710,12 +718,12 @@ describe('who can use which secret', () => {
     const wrongHost = await env.ops(dash, cookie, [
       addDataset({
         ...http('x', '/v1/orders', [a.id]),
-        source: { kind: 'http', url: 'https://other.example.com/v1/orders', secrets: [a.id] },
+        source: { kind: 'http', url: `${other.origin}/v1/orders`, secrets: [a.id] },
       }),
     ]);
     expect(wrongHost.status).toBe(400);
     expect(wrongHost.json.error).toBe(
-      `Dataset "x": Secret "Shop API" is only sent to ${API}/v1/. Use a URL under that address or pick another secret.`,
+      `Dataset "x": Secret "Shop API" is only sent to ${api.origin}/v1/. Use a URL under that address or pick another secret.`,
     );
     expect((await env.ops(dash, cookie, [addDataset(http('x', '/v2/orders', [a.id]))])).status).toBe(400);
     expect(
@@ -742,13 +750,21 @@ describe('who can use which secret', () => {
       (await env.ops(dash, cookie, [addDataset(http('x', '/v2/x', [a.id]))], { dryRun: true })).status,
     ).toBe(400);
     // At use time, a preview of a URL outside the binding is refused with the generic message and nothing is sent.
-    const mark = upstream.received.length;
+    const mark = api.requests.length;
     const preview = await env.call(`/api/dashboards/${dash}/preview`, {
       cookie,
-      body: { dataset: { source: { kind: 'http', url: `${API}/admin/orders`, secrets: [a.id] } } },
+      body: { dataset: { source: { kind: 'http', url: `${api.origin}/admin/orders`, secrets: [a.id] } } },
     });
     expect(preview.json.result.error).toBe('Credentials for this source are bound to another address.');
-    expect(upstream.since(mark)).toEqual([]);
+    expect(api.requests.slice(mark)).toEqual([]);
+    // The same for another origin: the same host on another port.
+    const markOther = other.requests.length;
+    const elsewhere = await env.call(`/api/dashboards/${dash}/preview`, {
+      cookie,
+      body: { dataset: { source: { kind: 'http', url: `${other.origin}/v1/orders`, secrets: [a.id] } } },
+    });
+    expect(elsewhere.json.result.error).toBe('Credentials for this source are bound to another address.');
+    expect(other.requests.slice(markOther)).toEqual([]);
   });
 
   it('never lets an anonymous dashboard hold a reference, so claiming is safe', async () => {
@@ -782,7 +798,7 @@ describe('who can use which secret', () => {
     const anon = (await env.call('/api/dashboards', { body: {} })).json;
     const preview = await env.call(`/api/dashboards/${anon.envelope.meta.id}/preview`, {
       headers: { 'x-edit-key': anon.editKey },
-      body: { dataset: { source: { kind: 'http', url: `${API}/v1/orders`, secrets: [secret.id] } } },
+      body: { dataset: { source: { kind: 'http', url: `${api.origin}/v1/orders`, secrets: [secret.id] } } },
     });
     expect(preview.json.result.error).toBe('Credentials for this source are not available.');
   });
@@ -810,7 +826,7 @@ describe('who can use which secret', () => {
       });
       expect(copy.status).toBe(201);
       const copied = copy.json.envelope;
-      expect(copied.doc.datasets[0].source).toEqual({ kind: 'http', url: `${API}/v1/orders` });
+      expect(copied.doc.datasets[0].source).toEqual({ kind: 'http', url: `${api.origin}/v1/orders` });
       const versions = (
         await env.call(`/api/dashboards/${copied.meta.id}/versions`, cookie ? { cookie } : {})
       ).json;
@@ -873,17 +889,23 @@ describe('who can use which secret', () => {
         {
           op: 'updateDataset',
           id: 'orders',
-          set: { source: { kind: 'http', url: `${API}/v1/whoami`, secrets: [s.id] } },
+          set: { source: { kind: 'http', url: `${api.origin}/v1/whoami`, secrets: [s.id] } },
         },
       ],
       [
         {
           op: 'updateDataset',
           id: 'orders',
-          set: { source: { kind: 'http', url: `${API}/v1/orders`, secrets: [s.id, s2.id] } },
+          set: { source: { kind: 'http', url: `${api.origin}/v1/orders`, secrets: [s.id, s2.id] } },
         },
       ],
-      [{ op: 'updateDataset', id: 'orders', set: { source: { kind: 'http', url: `${API}/v1/orders` } } }],
+      [
+        {
+          op: 'updateDataset',
+          id: 'orders',
+          set: { source: { kind: 'http', url: `${api.origin}/v1/orders` } },
+        },
+      ],
     ]) {
       const res = await viaToken(ops);
       expect(res.status).toBe(403);
@@ -1062,11 +1084,11 @@ describe('who can use which secret', () => {
     const off = await new Env(env.dir).start({ SECRETS: 'off' });
     try {
       const offCookie = await off.login('switch@example.com');
-      const mark = upstream.received.length;
+      const mark = api.requests.length;
       expect((await off.data(dash, 'orders', offCookie)).error).toBe(
         'Credentials are turned off on this server.',
       );
-      expect(upstream.since(mark)).toEqual([]);
+      expect(api.requests.slice(mark)).toEqual([]);
       expect((await off.call('/api/me', { cookie: offCookie })).json).toMatchObject({
         secrets: 'off',
         canUseSecrets: false,
@@ -1075,7 +1097,7 @@ describe('who can use which secret', () => {
       expect(listed.json.secrets.map((x: SecretInfo) => x.id)).toEqual([s.id]);
       const create = await off.call('/api/secrets', {
         cookie: offCookie,
-        body: { name: 'New', sendTo: `${API}/`, placement: 'bearer', value: value() },
+        body: { name: 'New', sendTo: `${api.origin}/`, placement: 'bearer', value: value() },
       });
       expect(create.status).toBe(403);
       expect(create.json.error).toBe('Secrets are turned off on this server.');
@@ -1110,7 +1132,7 @@ describe('who can use which secret', () => {
       });
       const res = await admins.call('/api/secrets', {
         cookie: user,
-        body: { name: 'X', sendTo: `${API}/`, placement: 'bearer', value: value() },
+        body: { name: 'X', sendTo: `${api.origin}/`, placement: 'bearer', value: value() },
       });
       expect(res.status).toBe(403);
       expect(res.json.error).toMatch(/only lets administrators/);
@@ -1156,10 +1178,10 @@ describe('caches never cross credentials', () => {
     expect(aliceAccount).not.toBe('anonymous');
     expect(bobAccount).not.toBe(aliceAccount);
     // Within the TTL each still gets its own cached answer.
-    const mark = upstream.received.length;
+    const mark = api.requests.length;
     expect(await account(null)).toBe('anonymous');
     expect(await account(alice.id, [a.id])).toBe(aliceAccount);
-    expect(upstream.since(mark)).toEqual([]);
+    expect(api.requests.slice(mark)).toEqual([]);
     // Replacing a value invalidates at once.
     await env.call(`/api/secrets/${a.id}/value`, {
       method: 'PUT',
@@ -1168,7 +1190,7 @@ describe('caches never cross credentials', () => {
     });
     const after = await account(alice.id, [a.id]);
     expect(after).not.toBe(aliceAccount);
-    expect(upstream.since(mark)).toHaveLength(1);
+    expect(api.requests.slice(mark)).toHaveLength(1);
   });
 
   it('restarts accumulated history when a value is replaced', async () => {
@@ -1189,13 +1211,13 @@ describe('caches never cross credentials', () => {
     const cookie = await env.login('cache-flight@example.com');
     const owner = env.deps.users.upsert({ email: 'cache-flight@example.com', name: 'D' });
     const s = await env.secret(cookie);
-    const mark = upstream.received.length;
+    const mark = api.requests.length;
     const results = await Promise.all([
       resolve(owner.id, 'flight00001', ds('/v1/counter?flight=1', [s.id])),
       resolve(owner.id, 'flight00002', ds('/v1/counter?flight=1', [s.id])),
       resolve(null, 'flight00003', ds('/v1/counter?flight=1')),
     ]);
-    expect(upstream.since(mark)).toHaveLength(2);
+    expect(api.requests.slice(mark)).toHaveLength(2);
     expect(results[0]!.table.rows[0].n).toBe(results[1]!.table.rows[0].n);
     expect(results[2]!.table.rows[0].account).toBe('anonymous');
   });
@@ -1207,31 +1229,34 @@ describe('secrets over MCP', () => {
     const s = await env.secret(cookie);
     const dash = await env.dashboard(cookie);
     const readOnly = await env.mcp(await env.pat(cookie, ['dashboards:read']));
-    const mark = upstream.received.length;
+    const mark = api.requests.length;
     for (const dashboardId of [undefined, dash]) {
       const res = await readOnly.callTool({
         name: 'preview_data',
         arguments: {
           ...(dashboardId ? { dashboardId } : {}),
-          source: { kind: 'http', url: `${API}/v1/anything/the/agent/chooses`, secrets: [s.id] },
+          source: { kind: 'http', url: `${api.origin}/v1/anything/the/agent/chooses`, secrets: [s.id] },
         },
       });
       expect(res.isError).toBe(true);
-      expect(text(res)).toMatch(/dashboards:write/);
+      expect(text(res)).toMatch(/uses secrets needs the dashboards:write scope/);
     }
     // Nothing was sent with the credential.
-    expect(upstream.since(mark)).toEqual([]);
-    // Sources without secrets preview as before.
+    expect(api.requests.slice(mark)).toEqual([]);
+    // A source without secrets is not refused for secrets. This upstream is a private host, though, which a
+    // read-only token may not reach either (a public one would preview).
     const plain = await readOnly.callTool({
       name: 'preview_data',
-      arguments: { source: { kind: 'http', url: `${API}/v1/orders` } },
+      arguments: { source: { kind: 'http', url: `${api.origin}/v1/orders` } },
     });
-    expect(plain.isError).toBeFalsy();
+    expect(plain.isError).toBe(true);
+    expect(text(plain)).toMatch(/^Previewing plain http:\/\/, another port or a private host/);
+    expect(api.requests.slice(mark)).toEqual([]);
     // With the write scope it works.
     const writer = await env.mcp(await env.pat(cookie));
     const ok = await writer.callTool({
       name: 'preview_data',
-      arguments: { source: { kind: 'http', url: `${API}/v1/orders`, secrets: [s.id] } },
+      arguments: { source: { kind: 'http', url: `${api.origin}/v1/orders`, secrets: [s.id] } },
     });
     expect(ok.isError).toBeFalsy();
   });
@@ -1250,7 +1275,7 @@ describe('secrets over MCP', () => {
     });
     expect(pub.status).toBe(200);
     const readOnly = await env.mcp(await env.pat(cookie, ['dashboards:read']));
-    const mark = upstream.received.length;
+    const mark = api.requests.length;
     for (const draft of [
       { source: { kind: 'dataset', id: 'orders' } },
       {
@@ -1294,7 +1319,7 @@ describe('secrets over MCP', () => {
       expect(res.isError).toBe(true);
       expect(text(res)).toBe(message);
     }
-    expect(upstream.since(mark)).toEqual([]);
+    expect(api.requests.slice(mark)).toEqual([]);
     const loose = await readOnly.callTool({
       name: 'preview_data',
       arguments: { source: { kind: 'dataset', id: 'orders' } },
@@ -1321,7 +1346,7 @@ describe('secrets over MCP', () => {
       {
         id: s.id,
         name: 'Shop',
-        origin: API,
+        origin: api.origin,
         pathPrefix: '/v1/',
         sentAs: 'Query parameter api_key',
         updatedAt: s.updatedAt,
@@ -1343,7 +1368,7 @@ describe('secrets over MCP', () => {
       addDataset(http('orders', '/v1/orders', [s.id])),
       addDataset({
         ...http('leaky', '/v1/orders'),
-        source: { kind: 'http', url: `${API}/v1/orders?token=abc` },
+        source: { kind: 'http', url: `${api.origin}/v1/orders?token=abc` },
       }),
     ];
     // The advertised schema accepts what the server accepts.
@@ -1371,27 +1396,27 @@ describe('secrets over MCP', () => {
     // Without a dashboard, a preview uses the caller's own secrets.
     const preview = await client.callTool({
       name: 'preview_data',
-      arguments: { source: { kind: 'http', url: `${API}/v1/orders`, secrets: [s.id] } },
+      arguments: { source: { kind: 'http', url: `${api.origin}/v1/orders`, secrets: [s.id] } },
     });
     expect(preview.isError).toBeFalsy();
     expect(JSON.parse(text(preview)).rowCount).toBe(2);
 
     // Someone else's public dashboard: no preview with secrets, and their ids resolve to nothing for us.
-    const other = await env.login('mcp-other@example.com');
-    const theirs = await env.secret(other);
-    const theirDash = await env.dashboard(other, 'public');
+    const otherUser = await env.login('mcp-other@example.com');
+    const theirs = await env.secret(otherUser);
+    const theirDash = await env.dashboard(otherUser, 'public');
     const denied = await client.callTool({
       name: 'preview_data',
       arguments: {
         dashboardId: theirDash,
-        source: { kind: 'http', url: `${API}/v1/orders`, secrets: [theirs.id] },
+        source: { kind: 'http', url: `${api.origin}/v1/orders`, secrets: [theirs.id] },
       },
     });
     expect(denied.isError).toBe(true);
     expect(text(denied)).toMatch(/Only editors/);
     const notMine = await client.callTool({
       name: 'preview_data',
-      arguments: { source: { kind: 'http', url: `${API}/v1/orders`, secrets: [theirs.id] } },
+      arguments: { source: { kind: 'http', url: `${api.origin}/v1/orders`, secrets: [theirs.id] } },
     });
     expect(text(notMine)).toBe('Credentials for this source are not available.');
 
@@ -1427,7 +1452,7 @@ describe('POST sources', () => {
     extra: Record<string, unknown> = {},
   ) => ({
     kind: 'http',
-    url: `${API}${path}`,
+    url: `${api.origin}${path}`,
     method: 'POST',
     body,
     ...(secrets ? { secrets } : {}),
@@ -1436,8 +1461,8 @@ describe('POST sources', () => {
 
   it('posts the body with the secret header to the bound address and reads the answer', async () => {
     const cookie = await env.login('post-header@example.com');
-    const v = value('gql');
-    const s = await env.secret(cookie, { placement: 'header', paramName: 'X-API-Key', value: v });
+    const v = createCanary('gql');
+    const s = await env.secret(cookie, { placement: 'header', paramName: 'X-API-Key', value: v.value });
     const dash = await env.dashboard(cookie);
     const saved = await env.ops(dash, cookie, [
       addDataset({
@@ -1447,16 +1472,16 @@ describe('POST sources', () => {
       }),
     ]);
     expect(saved.status, saved.text).toBe(200);
-    const mark = upstream.received.length;
+    const mark = api.requests.length;
     const result = await env.data(dash, 'viewer', cookie);
     expect(result.error).toBeUndefined();
     expect(result.table.rows).toEqual([
       { login: expect.stringMatching(/^acct-/), query: QUERY, contentType: 'application/json' },
     ]);
-    expect(upstream.since(mark).map((r) => [r.method, r.url, r.headers['x-api-key'], r.body])).toEqual([
-      ['POST', '/v1/graphql', v, JSON.stringify({ query: QUERY })],
+    expect(api.requests.slice(mark).map((r) => [r.method, r.url, r.headers['x-api-key'], r.body])).toEqual([
+      ['POST', '/v1/graphql', v.value, JSON.stringify({ query: QUERY })],
     ]);
-    expect(JSON.stringify(result)).not.toContain(v);
+    v.assertAbsent(result);
   });
 
   it('stops at a redirect without resending the body, and sends nothing outside the binding', async () => {
@@ -1470,26 +1495,26 @@ describe('POST sources', () => {
         source: postSource('/v1/graphql-moved', { query: QUERY }, [s.id]),
       }),
     ]);
-    let mark = upstream.received.length;
+    let mark = api.requests.length;
     const moved = await env.data(dash, 'moved', cookie);
     expect(moved.error).toBe(
       'The API answered the POST with a redirect to another address; Patchbay does not resend the body. Use the final address.',
     );
-    expect(upstream.since(mark).map((r) => [r.method, r.url])).toEqual([['POST', '/v1/graphql-moved']]);
-    mark = upstream.received.length;
+    expect(api.requests.slice(mark).map((r) => [r.method, r.url])).toEqual([['POST', '/v1/graphql-moved']]);
+    mark = api.requests.length;
     const preview = await env.call(`/api/dashboards/${dash}/preview`, {
       cookie,
       body: { dataset: { source: postSource('/admin/orders', { q: 1 }, [s.id]) } },
     });
     expect(preview.json.result.error).toBe('Credentials for this source are bound to another address.');
-    expect(upstream.since(mark)).toEqual([]);
+    expect(api.requests.slice(mark)).toEqual([]);
   });
 
   it('refuses a body over the limit, or a body without POST, on every write path before anything is sent', async () => {
     const cookie = await env.login('post-limits@example.com');
     const dash = await env.dashboard(cookie);
     const big = { query: 'x'.repeat(16_384) };
-    const mark = upstream.received.length;
+    const mark = api.requests.length;
     const saved = await env.ops(dash, cookie, [
       addDataset({ id: 'big', name: 'Big', source: postSource('/v1/graphql', big) }),
     ]);
@@ -1505,12 +1530,12 @@ describe('POST sources', () => {
       addDataset({
         id: 'stray',
         name: 'Stray',
-        source: { kind: 'http', url: `${API}/v1/graphql`, body: { q: 1 } },
+        source: { kind: 'http', url: `${api.origin}/v1/graphql`, body: { q: 1 } },
       }),
     ]);
     expect(stray.status).toBe(400);
     expect(stray.json.error).toMatch(/only with method "POST"/);
-    expect(upstream.since(mark)).toEqual([]);
+    expect(api.requests.slice(mark)).toEqual([]);
   });
 
   it('keeps a read-only token from previewing any POST, with or without a secret, before anything is sent', async () => {
@@ -1518,7 +1543,7 @@ describe('POST sources', () => {
     const s = await env.secret(cookie);
     const readOnly = await env.mcp(await env.pat(cookie, ['dashboards:read']));
     const dash = await env.dashboard(cookie);
-    const mark = upstream.received.length;
+    const mark = api.requests.length;
     // A read scope must not make the server send a body of the caller's choosing: a POST may change data upstream.
     for (const source of [
       postSource('/v1/graphql', { query: QUERY }, [s.id]),
@@ -1533,7 +1558,7 @@ describe('POST sources', () => {
         expect(text(refused)).toMatch(/dashboards:write/);
       }
     }
-    expect(upstream.since(mark)).toEqual([]);
+    expect(api.requests.slice(mark)).toEqual([]);
     // The same public POST previews for a token with write access, without credentials.
     const writer = await env.mcp(await env.pat(cookie));
     const plain = await writer.callTool({
@@ -1544,7 +1569,7 @@ describe('POST sources', () => {
     });
     expect(plain.isError, text(plain)).toBeFalsy();
     expect(text(plain)).toContain('# writer');
-    expect(upstream.since(mark).map((r) => [r.method, r.headers.authorization ?? null])).toEqual([
+    expect(api.requests.slice(mark).map((r) => [r.method, r.headers.authorization ?? null])).toEqual([
       ['POST', null],
     ]);
   });
@@ -1578,12 +1603,12 @@ describe('filters on secret-backed sources', () => {
       'a source with secrets takes filters only in query values and the body, never in the path',
     );
 
-    const mark = upstream.received.length;
+    const mark = api.requests.length;
     const eu = (await env.call(`/api/dashboards/${dash}/data/who?p.region=eu`, { cookie })).json;
     const all = (await env.call(`/api/dashboards/${dash}/data/who`, { cookie })).json;
     expect(eu.table.rows[0].echoUrl).toBe('/v1/whoami?region=eu');
     expect(all.table.rows[0].echoUrl).toBe('/v1/whoami');
-    expect(upstream.since(mark).map((r) => [r.url, Boolean(r.headers.authorization)])).toEqual([
+    expect(api.requests.slice(mark).map((r) => [r.url, Boolean(r.headers.authorization)])).toEqual([
       ['/v1/whoami?region=eu', true],
       ['/v1/whoami', true],
     ]);
@@ -1621,7 +1646,7 @@ describe('filters on secret-backed sources', () => {
       (await env.ops(dash, cookie, [{ op: 'updateParameter', id: 'city', set: { label: 'Town' } }])).status,
     ).toBe(200);
     // Another method or body is another query with the owner's key: asked like a new URL, whatever the filters.
-    const url = `${API}/v1/whoami?region=$param.region`;
+    const url = `${api.origin}/v1/whoami?region=$param.region`;
     const asPost = (body: unknown) => [
       {
         op: 'updateDataset',
@@ -1666,12 +1691,19 @@ describe('filters on secret-backed sources', () => {
 
 describe('canary', () => {
   it('never shows a secret value in any response, error, log line, version or dashboard folder', async () => {
-    const canaries = {
-      bearer: `cnryB${randomBytes(16).toString('hex')}`,
-      header: `cnryH${randomBytes(16).toString('hex')}`,
-      query: `cnryQ${randomBytes(16).toString('hex')}`,
+    const checks = {
+      bearer: createCanary('cnryB'),
+      header: createCanary('cnryH'),
+      query: createCanary('cnryQ'),
     };
-    const values = Object.values(canaries);
+    const canaries = {
+      bearer: checks.bearer.value,
+      header: checks.header.value,
+      query: checks.query.value,
+    };
+    const assertNoCanary = (...outputs: unknown[]) => {
+      for (const check of Object.values(checks) as Canary[]) check.assertAbsent(...outputs);
+    };
     const firstKey = key();
     const logs: string[] = [];
     const capture = (...args: unknown[]) => {
@@ -1692,7 +1724,8 @@ describe('canary', () => {
     ];
     const envs: Env[] = [];
     const dirs: string[] = [];
-    const markUpstream = upstream.received.length;
+    const markUpstream = api.requests.length;
+    const markOther = other.requests.length;
     try {
       const c = await new Env().start({ SECRETS: 'users', SECRETS_KEY: firstKey });
       envs.push(c);
@@ -1732,7 +1765,7 @@ describe('canary', () => {
       });
       await c.call('/api/secrets', {
         cookie: owner,
-        body: { name: 'Bearer token', sendTo: `${API}/`, placement: 'bearer', value: canaries.bearer },
+        body: { name: 'Bearer token', sendTo: `${api.origin}/`, placement: 'bearer', value: canaries.bearer },
       });
       await c.call(`/api/secrets/${bearer.id}/value`, {
         method: 'PUT',
@@ -1742,7 +1775,7 @@ describe('canary', () => {
       const pat = await c.pat(owner);
       await c.call('/api/secrets', {
         headers: { authorization: `Bearer ${pat}` },
-        body: { name: 'T', sendTo: `${API}/`, placement: 'bearer', value: canaries.bearer },
+        body: { name: 'T', sendTo: `${api.origin}/`, placement: 'bearer', value: canaries.bearer },
       });
       await c.call('/api/secrets', { cookie: owner });
       await c.call('/api/secrets', { headers: { authorization: `Bearer ${pat}` } });
@@ -1819,17 +1852,20 @@ describe('canary', () => {
       });
       await c.call(`/api/dashboards/${dash}/preview`, {
         cookie: owner,
-        body: { dataset: { source: { kind: 'http', url: 'https://other.example.com/v1/x', secrets: all } } },
+        body: { dataset: { source: { kind: 'http', url: `${other.origin}/v1/x`, secrets: all } } },
       });
+      // The bound server under another name is another origin.
       await c.call(`/api/dashboards/${dash}/preview`, {
         cookie: owner,
-        body: { dataset: { source: { kind: 'http', url: 'https://127.0.0.1/v1/x', secrets: all } } },
+        body: {
+          dataset: { source: { kind: 'http', url: `http://localhost:${api.port}/v1/x`, secrets: all } },
+        },
       });
       // Bad host at save time, with the address in the message.
       await c.ops(dash, owner, [
         addDataset({
           ...http('bad', '/x'),
-          source: { kind: 'http', url: 'https://other.example.com/v1/', secrets: all },
+          source: { kind: 'http', url: `${other.origin}/v1/`, secrets: all },
         }),
       ]);
       await c.call(`/api/dashboards/${dash}/snapshot.png`, { cookie: owner });
@@ -1916,7 +1952,9 @@ describe('canary', () => {
         expect(text(derived)).toContain('echoAuth');
         await call('preview_data', { dashboardId, source: { kind: 'dataset', id: 'who' } });
       }
-      await call('preview_data', { source: { kind: 'http', url: `${API}/admin/orders`, secrets: all } });
+      await call('preview_data', {
+        source: { kind: 'http', url: `${api.origin}/admin/orders`, secrets: all },
+      });
       await call('upload_data', {
         dashboardId: created,
         name: 'x.csv',
@@ -1979,17 +2017,15 @@ describe('canary', () => {
       await lost.close(false);
       envs.length = 0;
 
-      // The secrets were really used, and only ever sent to the bound host.
-      const sent = upstream.since(markUpstream);
-      const toBound = sent.filter((r) => r.host === 'api.example.com');
+      // The secrets were really used, and only ever sent to the bound origin, under the bound name.
+      const toBound = api.requests.slice(markUpstream);
       expect(toBound.some((r) => r.headers.authorization === `Bearer ${canaries.bearer}`)).toBe(true);
       expect(toBound.some((r) => r.headers['x-api-key'] === canaries.header)).toBe(true);
       expect(toBound.some((r) => r.url.includes(`api_key=${canaries.query}`))).toBe(true);
-      expect(sent.filter((r) => r.host !== 'api.example.com')).toEqual([]);
+      expect(toBound.filter((r) => r.headers.host !== `127.0.0.1:${api.port}`)).toEqual([]);
+      expect(other.requests.slice(markOther)).toEqual([]);
       // Nothing outside the bound path prefix received them either.
-      for (const r of toBound.filter((x) => !x.url.startsWith('/v1/'))) {
-        expect(JSON.stringify(r)).not.toMatch(/cnry/);
-      }
+      assertNoCanary(...toBound.filter((x) => !x.url.startsWith('/v1/')));
 
       // Everything a client, a log or the data directory (folders, versions, SQLite files) ever held.
       const everything = [
@@ -2016,12 +2052,8 @@ describe('canary', () => {
         expect(corpus).toContain(expected);
       }
       expect(filesUnder(c.dir).some((f) => f.path.includes('versions'))).toBe(true);
-      for (const v of values) {
-        for (const form of [v, encodeURIComponent(v), v.toUpperCase()]) {
-          const hit = everything.find((t) => t.includes(form));
-          expect(hit, `canary found: ${hit?.slice(0, 300)}`).toBeUndefined();
-        }
-      }
+      // As is, JSON-escaped, URL- and form-encoded (all without case), base64 and base64url.
+      assertNoCanary(...everything);
     } finally {
       for (const s of spies) s.mockRestore();
       for (const e of envs) await e.close().catch(() => {});
