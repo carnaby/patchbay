@@ -1,7 +1,7 @@
 {
   "name": "@patchbay/server",
   "description": "Patchbay server: REST, SSE, MCP, OAuth, connectors, storage and the PNG renderer.",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "private": true,
   "license": "MIT",
   "homepage": "https://github.com/carnaby/patchbay#readme",
@@ -20,17 +20,17 @@
     "typecheck": "tsc -p ."
   },
   "dependencies": {
-    "@hono/node-server": "^2.1.6",
+    "@hono/node-server": "^2.1.11",
     "@modelcontextprotocol/hono": "^2.0.2",
     "@modelcontextprotocol/server": "^2.4.0",
     "@patchbay/core": "workspace:*",
     "@resvg/resvg-js": "^2.6.2",
     "arctic": "^3.7.0",
     "echarts": "^6.1.0",
-    "fast-xml-parser": "^5.12.0",
-    "hono": "^4.13.17",
+    "fast-xml-parser": "^5.12.1",
+    "hono": "^4.13.23",
     "nanoid": "^6.0.2",
-    "papaparse": "^5.7.0",
+    "papaparse": "^5.7.1",
     "undici": "^8.12.4",
     "zod": "^4.6.7"
   },

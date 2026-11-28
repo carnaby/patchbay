@@ -6,6 +6,27 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
 
 ## [Unreleased]
 
+## [0.3.6] - 2026-11-28
+
+### Added
+
+- Presentation mode scales the whole dashboard to the screen: laid out as on a 1280 px wide monitor, about 150 % on a
+  1080p TV, smaller when the dashboard is taller than the screen, with charts drawn sharp at the new size. Browsers
+  without standardized CSS zoom, such as Chrome before 128, present as before. "Showing this on a TV" now says when a
+  1080p TV would show the dashboard below 100 %.
+- An old browser, such as an older TV, shows a message naming the browsers Patchbay needs (Chrome or Edge 111, Safari
+  16.4, Firefox 128) instead of a black screen.
+
+### Changed
+
+- A status tile with many failing checks shows its first ones and "+M more" before the tile is folded into "+N more
+  problems", in the browser and in snapshots.
+
+### Fixed
+
+- Suggestions for an aggregated dataset no longer propose time charts or a trend KPI over a time column with one
+  value, and chart a dimension that is already one row per value without aggregating it again.
+
 ## [0.3.5] - 2026-11-17
 
 ### Added
@@ -371,7 +392,8 @@ The server was reviewed adversarially before release, and every finding has a re
 - Hostile feeds are parsed in linear time off the main thread; snapshot drawing is bounded per render.
 - `URL_SOURCES=signed-in` keeps strangers from making a public instance fetch arbitrary addresses.
 
-[Unreleased]: https://github.com/carnaby/patchbay/compare/v0.3.5...HEAD
+[Unreleased]: https://github.com/carnaby/patchbay/compare/v0.3.6...HEAD
+[0.3.6]: https://github.com/carnaby/patchbay/compare/v0.3.5...v0.3.6
 [0.3.5]: https://github.com/carnaby/patchbay/compare/v0.3.4...v0.3.5
 [0.3.4]: https://github.com/carnaby/patchbay/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/carnaby/patchbay/compare/v0.3.2...v0.3.3
