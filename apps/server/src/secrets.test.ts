@@ -22,6 +22,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp, createDeps } from './app.ts';
 import { loadConfig } from './config.ts';
 import type { Deps } from './context.ts';
+import { openDatabase } from './db.ts';
 import { RateLimiter } from './util/rate-limit.ts';
 
 const BASE = 'http://localhost:8787';
@@ -1146,6 +1147,73 @@ describe('who can use which secret', () => {
       expect((await admins.data(dash, 'orders', admin)).error).toBeUndefined();
     } finally {
       await admins.close();
+    }
+  });
+});
+
+describe('after the migration that drops stored secrets', () => {
+  it('a dataset that pointed at a wiped secret shows the unavailable message', async () => {
+    const before = await new Env().start({ SECRETS: 'users', SECRETS_KEY: KEY });
+    const email = 'wiped-owner@example.com';
+    let dash = '';
+    try {
+      const owner = await before.login(email);
+      const s = await before.secret(owner);
+      dash = await before.dashboard(owner);
+      await before.ops(dash, owner, [addDataset(http('orders', '/v1/orders', [s.id]))]);
+      const visible = await before.call(`/api/dashboards/${dash}/settings`, {
+        method: 'PATCH',
+        body: { visibility: 'public', confirmPublicSecrets: true },
+        cookie: owner,
+      });
+      expect(visible.status).toBe(200);
+      expect((await before.data(dash, 'orders')).error).toBeUndefined();
+    } finally {
+      await before.close(false);
+    }
+    // The installation as an earlier release left it: opening it again runs the migration that drops the table.
+    const old = openDatabase(join(before.dir, 'patchbay.db'));
+    old.exec('PRAGMA user_version = 4');
+    old.close();
+
+    const after = await new Env(before.dir).start({ SECRETS: 'users', SECRETS_KEY: KEY });
+    try {
+      expect(after.deps.db.prepare('SELECT COUNT(*) AS n FROM secrets').get()).toEqual({ n: 0 });
+      const owner = await after.login(email);
+      const mark = api.requests.length;
+      // The owner and an anonymous viewer, twice each: the refusal is lasting, never a 500.
+      for (const cookie of [owner, undefined, owner, undefined]) {
+        const res = await after.call(`/api/dashboards/${dash}/data/orders`, cookie ? { cookie } : {});
+        expect(res.status, res.text).toBe(200);
+        expect(res.json).toMatchObject({
+          error: 'Credentials for this source are not available.',
+          lasting: true,
+        });
+      }
+      expect(api.requests.slice(mark)).toEqual([]);
+      expect((await after.call(`/api/dashboards/${dash}`)).status).toBe(200);
+      expect((await after.call(`/api/dashboards/${dash}`, { cookie: owner })).status).toBe(200);
+
+      // The owner enters the secret again (a new id) and re-points the dataset in the editor.
+      const fresh = await after.secret(owner);
+      const repoint = await after.ops(
+        dash,
+        owner,
+        [
+          {
+            op: 'updateDataset',
+            id: 'orders',
+            set: { source: { kind: 'http', url: `${api.origin}/v1/orders`, secrets: [fresh.id] } },
+          },
+        ],
+        { confirmPublicSecrets: true },
+      );
+      expect(repoint.status, repoint.text).toBe(200);
+      const loaded = await after.data(dash, 'orders');
+      expect(loaded.error).toBeUndefined();
+      expect(loaded.table.rows).toHaveLength(2);
+    } finally {
+      await after.close();
     }
   });
 });

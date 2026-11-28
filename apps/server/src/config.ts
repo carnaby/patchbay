@@ -1,7 +1,8 @@
 import { join } from 'node:path';
+import { keyringFromEnv } from '@carnaby/vault';
 import type { SecretMode } from '@patchbay/core';
 import { z } from 'zod';
-import { parseSecretKey, SecretKeyring } from './util/crypto.ts';
+import { SECRETS_KEY_ID_LABEL } from './auth/secrets.ts';
 import { parsePrivateHosts } from './util/private-hosts.ts';
 
 const bool = z
@@ -111,32 +112,24 @@ const EnvSchema = z.object({
 /**
  * Builds the keyring from the environment. A malformed key is always an error, and a missing one is when secrets are
  * on: the operator clearly meant to enable them, and a half-working feature is worse than a clear refusal to start.
- * Messages never include the key.
+ * Messages never include the key; the vault's own refusals (`SecretsKeyConfigError`) name only the variable.
  */
 function secretKeys(env: { SECRETS: SecretMode; SECRETS_KEY?: string; SECRETS_KEY_PREVIOUS?: string }) {
-  const current = env.SECRETS_KEY?.trim() ? parseSecretKey(env.SECRETS_KEY) : null;
-  if (env.SECRETS_KEY?.trim() && !current) {
-    throw new Error(
-      'SECRETS_KEY must be 32 random bytes in base64 (e.g. `openssl rand -base64 32`); the configured value is not',
-    );
-  }
-  const previous = (env.SECRETS_KEY_PREVIOUS ?? '')
-    .split(',')
-    .map((k) => k.trim())
-    .filter(Boolean)
-    .map((k, i) => {
-      const key = parseSecretKey(k);
-      if (!key) throw new Error(`SECRETS_KEY_PREVIOUS entry ${i + 1} is not 32 bytes in base64`);
-      return key;
-    });
-  if (env.SECRETS !== 'off' && !current) {
+  const keyring = keyringFromEnv({
+    current: env.SECRETS_KEY,
+    previous: env.SECRETS_KEY_PREVIOUS,
+    envName: 'SECRETS_KEY',
+    keyIdLabel: SECRETS_KEY_ID_LABEL,
+  });
+  if (env.SECRETS !== 'off' && !keyring) {
     throw new Error(
       `SECRETS=${env.SECRETS} needs SECRETS_KEY (32 random bytes in base64, e.g. \`openssl rand -base64 32\`). Set it, or set SECRETS=off.`,
     );
   }
-  if (previous.length && !current)
+  // Without a current key the vault does not read the previous ones, so this rule is patchbay's to keep.
+  if (!keyring && env.SECRETS_KEY_PREVIOUS?.split(',').some((k) => k.trim()))
     throw new Error('SECRETS_KEY_PREVIOUS needs a current SECRETS_KEY to rotate to');
-  return current ? new SecretKeyring(current, previous) : null;
+  return keyring;
 }
 
 /**

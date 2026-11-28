@@ -2,16 +2,31 @@
  * Credentials for HTTP data sources: storage and encryption only.
  *
  * Mirrors `Tokens`: every method is scoped by user id, and the rules about who may do what live in
- * DashboardService. Values are sealed with AES-256-GCM; the associated data ties each ciphertext to its row, its
- * owner and its binding, so a sealed value copied elsewhere in the database (another row, user or address) does not
- * decrypt even for someone who can write to the database but lacks the key.
+ * DashboardService. Values are sealed by the vault's `Keyring` (AES-256-GCM, stored as `v2.<iv>.<tag>.<ct>` text);
+ * the associated data ties each ciphertext to its row, its owner and its binding, so a sealed value copied elsewhere
+ * in the database (another row, user or address) does not decrypt even for someone who can write to the database but
+ * lacks the key.
  *
  * Nothing here returns a value except `unseal`, whose only caller is `DashboardService.credentialsFor`.
  */
+import {
+  type HttpSecretBinding,
+  type Keyring,
+  rekeyRows,
+  secretRowAad,
+  type SecretRow as VaultSecretRow,
+} from '@carnaby/vault';
 import type { SecretInfo, SecretPlacement } from '@patchbay/core';
 import { type DB, now } from '../db.ts';
-import { newId, type SecretKeyring } from '../util/crypto.ts';
+import { newId } from '../util/crypto.ts';
 import { badRequest, HttpError } from '../util/errors.ts';
+
+/**
+ * Domain label of the AAD. Every stored value depends on it: changing it makes all secrets unreadable.
+ */
+export const SECRET_AAD_LABEL = 'patchbay-secret-v1';
+/** Domain label of key ids. Rows store the id, so it stays what patchbay used before the vault package. */
+export const SECRETS_KEY_ID_LABEL = 'patchbay-secrets-key-id';
 
 interface SecretRow {
   id: string;
@@ -22,12 +37,16 @@ interface SecretRow {
   placement: SecretPlacement;
   param_name: string | null;
   key_id: string;
-  sealed: Uint8Array;
+  /** `v2.<iv>.<tag>.<ct>`, see the vault's `Keyring`. */
+  sealed: string;
   revision: number;
   created_at: string;
   updated_at: string;
   last_used_at: string | null;
 }
+
+/** The columns the AAD is built from; `name` is not one of them, so renaming stays free. */
+type BoundColumns = Pick<SecretRow, 'id' | 'user_id' | 'origin' | 'path_prefix' | 'placement' | 'param_name'>;
 
 /** A secret ready to be sent. Exists only for the duration of one data request. */
 export interface UnsealedSecret {
@@ -51,20 +70,48 @@ const toInfo = (r: SecretRow): SecretInfo => ({
   lastUsedAt: r.last_used_at,
 });
 
-/** Associated data: changing any of these fields in the database makes the ciphertext unreadable. */
-function aad(
-  r: Pick<SecretRow, 'id' | 'user_id' | 'origin' | 'path_prefix' | 'placement' | 'param_name'>,
-): string {
-  return ['pb-secret-v1', r.id, r.user_id, r.origin, r.path_prefix, r.placement, r.param_name ?? ''].join(
-    '\n',
-  );
+const bindingOf = (r: BoundColumns): HttpSecretBinding => ({
+  kind: 'http',
+  origin: r.origin,
+  pathPrefix: r.path_prefix,
+  placement: r.placement,
+  paramName: r.param_name,
+});
+
+/**
+ * The vault's view of a row. Patchbay looks secrets up by id, so the reference is the id; the owner is part of the
+ * AAD because one table holds the secrets of every user. Before a first seal there is no key id or ciphertext yet.
+ */
+function vaultRow(
+  r: BoundColumns & Partial<Pick<SecretRow, 'revision' | 'key_id' | 'sealed'>>,
+): VaultSecretRow {
+  return {
+    id: r.id,
+    ref: r.id,
+    owner: r.user_id,
+    revision: r.revision ?? 1,
+    binding: bindingOf(r),
+    keyId: r.key_id ?? '',
+    sealed: r.sealed ?? '',
+  };
+}
+
+/** Associated data: changing the id, the owner or any binding field in the database makes the ciphertext unreadable. */
+export function aadFor(row: VaultSecretRow): string {
+  return secretRowAad({
+    label: SECRET_AAD_LABEL,
+    id: row.id,
+    ref: row.ref,
+    owner: row.owner,
+    binding: row.binding,
+  });
 }
 
 export class Secrets {
   private readonly db: DB;
-  private readonly keyring: SecretKeyring | null;
+  private readonly keyring: Keyring | null;
 
-  constructor(db: DB, keyring: SecretKeyring | null) {
+  constructor(db: DB, keyring: Keyring | null) {
     this.db = db;
     this.keyring = keyring;
   }
@@ -75,7 +122,7 @@ export class Secrets {
       | undefined;
   }
 
-  private requireKeyring(): SecretKeyring {
+  private requireKeyring(): Keyring {
     // The switch decides earlier; this only guards against a caller that skipped it.
     if (!this.keyring) throw new HttpError(503, 'Secrets are turned off on this server.');
     return this.keyring;
@@ -128,7 +175,7 @@ export class Secrets {
       placement: input.placement,
       param_name: input.paramName,
     };
-    const { keyId, sealed } = keyring.seal(value, aad(base));
+    const { keyId, sealed } = keyring.seal(value, aadFor(vaultRow(base)));
     this.db
       .prepare(
         `INSERT INTO secrets (id, user_id, name, origin, path_prefix, placement, param_name, key_id, sealed, revision, created_at, updated_at)
@@ -152,7 +199,7 @@ export class Secrets {
     const keyring = this.requireKeyring();
     const r = this.row(userId, id);
     if (!r) return null;
-    const { keyId, sealed } = keyring.seal(value, aad(r));
+    const { keyId, sealed } = keyring.seal(value, aadFor(vaultRow(r)));
     this.db
       .prepare(
         'UPDATE secrets SET key_id = ?, sealed = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND user_id = ?',
@@ -169,7 +216,7 @@ export class Secrets {
   unseal(userId: string, id: string): UnsealedSecret | null {
     const r = this.row(userId, id);
     if (!r) return null;
-    const value = this.keyring?.open(r.key_id, r.sealed, aad(r)) ?? null;
+    const value = this.keyring?.open(r.key_id, r.sealed, aadFor(vaultRow(r))) ?? null;
     return { info: toInfo(r), revision: r.revision, value };
   }
 
@@ -181,35 +228,26 @@ export class Secrets {
 
   /**
    * Re-seals every row sealed with a previous key under the current one, in one transaction. Rows no configured key
-   * can open are left untouched (their owners can replace the value) and counted.
+   * can open are left untouched (their owners can replace the value) and counted. `BEGIN IMMEDIATE` takes the write
+   * lock before the read, so a value replaced by another connection meanwhile is not overwritten with a stale one.
    */
   rotate(): { resealed: number; undecryptable: number } {
     if (!this.keyring) return { resealed: 0, undecryptable: 0 };
     const keyring = this.keyring;
-    const stale = this.db
-      .prepare('SELECT * FROM secrets WHERE key_id != ?')
-      .all(keyring.currentId) as unknown as SecretRow[];
-    let resealed = 0;
-    let undecryptable = 0;
     const update = this.db.prepare('UPDATE secrets SET key_id = ?, sealed = ? WHERE id = ?');
-    this.db.exec('BEGIN');
+    this.db.exec('BEGIN IMMEDIATE');
     try {
-      for (const r of stale) {
-        const value = keyring.open(r.key_id, r.sealed, aad(r));
-        if (value === null) {
-          undecryptable++;
-          continue;
-        }
-        const { keyId, sealed } = keyring.seal(value, aad(r));
-        update.run(keyId, sealed, r.id);
-        resealed++;
-      }
+      const stale = this.db
+        .prepare('SELECT * FROM secrets WHERE key_id != ?')
+        .all(keyring.currentKeyId) as unknown as SecretRow[];
+      const { updated, unreadable } = rekeyRows(stale.map(vaultRow), keyring, aadFor);
+      for (const { id, keyId, sealed } of updated) update.run(keyId, sealed, id);
       this.db.exec('COMMIT');
+      return { resealed: updated.length, undecryptable: unreadable.length };
     } catch (e) {
       this.db.exec('ROLLBACK');
       throw e;
     }
-    return { resealed, undecryptable };
   }
 
   /** Number of secrets per user, for the admin page: whom to tell if the key and a database copy leaked. */
