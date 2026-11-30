@@ -26,12 +26,11 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
     (over 64 kB, or past the first 1 MB of strings with nested escapes in a response) are checked up to four levels of
     JSON escapes and four rounds of percent-encoding at each, not deeper. Not caught: a partial echo (the last four characters, say), a hash or any other
     transformation. A response whose redaction breaks its JSON fails as not valid JSON instead.
-  - A secret row that is damaged in the database is refused like an undecryptable one; a failure that may pass (a
-    locked database) is retried as usual instead of being treated as lasting.
+  - A failure reading a secret that may pass (a locked database) is retried as usual instead of being treated as
+    lasting.
   - When an editor who may use `ALLOW_PRIVATE_HOSTS` saves a URL whose host the list names only with other ports, the
     refusal names those ports. Errors when data loads never quote the list, since viewers of a public dashboard read
     them.
-  - A secret whose stored value is damaged can be repaired by replacing its value.
   - Transport failures say `Request failed` or `Request failed: could not connect`.
   - An address an API redirects to that is refused or cannot be reached always gets the same answer ("The API
     redirected to an address this server does not fetch from"), so a redirect cannot be used to probe
