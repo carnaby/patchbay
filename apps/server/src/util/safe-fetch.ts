@@ -14,13 +14,13 @@ import {
   type DnsResolver,
   type HopContext,
   checkUrl as packageCheckUrl,
-  redactEchoJson,
   SafeFetchError,
   type SafeFetchErrorReason,
   safeFetch,
 } from '@carnaby/safe-fetch';
 import { isSecretError } from '@carnaby/vault';
 import { CREDENTIAL_ERRORS } from '@patchbay/core';
+import { redactSentEchoes } from './echo-redaction.ts';
 import { HttpError, lastingError } from './errors.ts';
 import { jsonShapeProblem, MAX_JSON_DEPTH } from './json-shape.ts';
 import type { PrivateHosts } from './private-hosts.ts';
@@ -342,9 +342,11 @@ function parseJson(text: string, maxValues = Number.POSITIVE_INFINITY): unknown 
 
 /**
  * Fetches JSON from an untrusted, user-supplied URL with SSRF protection, optionally with credentials. The package
- * redacts echoes of a credential that the raw body spells; the parsed values are walked again here, because the raw
- * check misses some spellings: a value inside escaped JSON held in a string (`\/`, `\u00XX`), a digits-only value
- * as a number in another notation, and a JSON body sent under a content type the package does not read as JSON.
+ * redacts echoes of a credential that its check of the raw body finds; the parsed values are searched again with the
+ * values this request sent (`redactSentEchoes`), for spellings that check misses: escaped JSON held in a string, at
+ * any level, and a digits-only value as a number in another notation. Under a content type the package does not read
+ * as JSON, a raw-body hit is redacted as text instead; where that breaks the JSON the request fails ("not valid
+ * JSON"), it never shows the value.
  */
 export async function safeFetchJson(raw: string, options: SafeFetchOptions = {}): Promise<unknown> {
   const method = options.method ?? 'GET';
@@ -362,7 +364,7 @@ export async function safeFetchJson(raw: string, options: SafeFetchOptions = {})
     dnsResolver: options.dnsResolver,
   });
   const parsed = parseJson(text, options.maxValues);
-  return sent.length > 0 ? redactEchoJson(parsed, sent) : parsed;
+  return redactSentEchoes(parsed, sent);
 }
 
 /**
