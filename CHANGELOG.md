@@ -19,8 +19,14 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
   - `ALLOW_PRIVATE_HOSTS` accepts `host:port` and `ip:port` entries (that port only). A name entry never reaches
     link-local or cloud metadata addresses. A dashboard that may use the list cannot save a URL for a name listed
     only with other ports, `https://` on the default port included.
-  - Secret values echoed back by an API are replaced by `[REDACTED]`, also inside escaped JSON held in a string and
-    as numbers in another notation.
+  - Secret values an API echoes back in a JSON response are replaced by `[REDACTED]`: as sent, in any letter case,
+    URL-encoded, JSON-escaped (also inside JSON documents kept as strings, up to five levels deep), as base64, and a
+    digits-only value also as a number in another notation. Not caught: a partial echo (the last four characters, say),
+    a hash or any other transformation. A response whose redaction breaks its JSON fails as not valid JSON instead.
+  - A secret row that is damaged in the database is refused like an undecryptable one; a failure that may pass (a
+    locked database) is retried as usual instead of being treated as lasting.
+  - A URL whose host `ALLOW_PRIVATE_HOSTS` names only with other ports is refused with a message that names those
+    ports.
   - Transport failures say `Request failed` or `Request failed: could not connect`.
   - A secret cannot be bound to a private address the server could never reach (one `ALLOW_PRIVATE_HOSTS` does not
     cover, or any private address on a server without the list).
