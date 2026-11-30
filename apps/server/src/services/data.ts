@@ -11,6 +11,7 @@
  * viewers on one dashboard costs one parse, not one per viewer.
  */
 import { createHash } from 'node:crypto';
+import type { PrivateHosts } from '@carnaby/safe-fetch';
 import {
   CACHED_DATA_WARNING,
   type DashboardDoc,
@@ -46,7 +47,6 @@ import { BusyError, Gate } from '../util/gate.ts';
 import { HEAVY_FILE_BYTES, HEAVY_PIPELINE_CELLS, heavyWork } from '../util/heavy.ts';
 import { approxTableBytes, ByteLru } from '../util/lru.ts';
 import { OutboundLimiter } from '../util/outbound.ts';
-import type { PrivateHosts } from '../util/private-hosts.ts';
 import { currentClient } from '../util/request-context.ts';
 import { type Credential, safeFetchJson } from '../util/safe-fetch.ts';
 import { cellsOf, InlineRunner, type PipelineRunner } from './pipeline-pool.ts';

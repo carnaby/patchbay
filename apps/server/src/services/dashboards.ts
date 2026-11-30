@@ -3,6 +3,7 @@
  * MCP server call into this class, so there is exactly one place that decides
  * who may see or change what.
  */
+import type { PrivateHosts } from '@carnaby/safe-fetch';
 import {
   type HttpSecretBinding,
   isSecretError,
@@ -75,12 +76,7 @@ import { newDashboardId, newId, randomToken, safeEqual, sha256 } from '../util/c
 import { badRequest, forbidden, HttpError, lastingError, notFound, unauthorized } from '../util/errors.ts';
 import { Gate } from '../util/gate.ts';
 import { heavyWork } from '../util/heavy.ts';
-import {
-  type NetworkAccess,
-  type PrivateHosts,
-  type PrivateHostsFor,
-  urlPort,
-} from '../util/private-hosts.ts';
+import { type NetworkAccess, type PrivateHostsFor, urlPort } from '../util/private-hosts.ts';
 import { currentClient } from '../util/request-context.ts';
 import { type Credential, checkUrl, URL_MESSAGES, unknownSecretError } from '../util/safe-fetch.ts';
 import type { DashboardTarget } from './data.ts';

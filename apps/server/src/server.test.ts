@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isPrivateAddress } from '@carnaby/safe-fetch';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { fromJsonSchema, type JsonSchemaType } from '@modelcontextprotocol/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -16,7 +17,7 @@ import { RetryLaterError } from './util/errors.ts';
 import { BusyError } from './util/gate.ts';
 import { RateLimiter } from './util/rate-limit.ts';
 import { runAsClient } from './util/request-context.ts';
-import { isPrivateAddress, safeFetchJson } from './util/safe-fetch.ts';
+import { safeFetchJson } from './util/safe-fetch.ts';
 import { APP_VERSION } from './util/version.ts';
 
 const BASE = 'http://localhost:8787';

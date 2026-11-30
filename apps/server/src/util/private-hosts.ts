@@ -11,13 +11,6 @@
  */
 import type { PrivateHosts } from '@carnaby/safe-fetch';
 
-export {
-  canonicalIp,
-  type PrivateHosts,
-  PrivateHostsError,
-  parsePrivateHosts,
-} from '@carnaby/safe-fetch';
-
 /** PRIVATE_HOSTS_FOR: whose dashboards may use the list, by the dashboard's owner. */
 export type PrivateHostsFor = 'admins' | 'signed-in' | 'everyone';
 

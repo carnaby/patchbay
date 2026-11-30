@@ -7,11 +7,11 @@
  * would fetch and parse it again.
  */
 
+import type { PrivateHosts } from '@carnaby/safe-fetch';
 import { FEED_MIN_REFRESH_SEC } from '@patchbay/core';
 import { HttpError } from '../util/errors.ts';
 import { memoryGuard } from '../util/memory-pressure.ts';
 import type { OutboundLimiter } from '../util/outbound.ts';
-import type { PrivateHosts } from '../util/private-hosts.ts';
 import { currentClient } from '../util/request-context.ts';
 import { safeFetchText } from '../util/safe-fetch.ts';
 import { discoverFeed } from './discover.ts';

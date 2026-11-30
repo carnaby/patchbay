@@ -1,9 +1,9 @@
 import { createServer, type Server } from 'node:http';
+import { parsePrivateHosts } from '@carnaby/safe-fetch';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { HttpError } from '../util/errors.ts';
 import { FakeWorker, settle } from '../util/fake-worker.test-helper.ts';
 import { OutboundLimiter } from '../util/outbound.ts';
-import { parsePrivateHosts } from '../util/private-hosts.ts';
 import { URL_MESSAGES } from '../util/safe-fetch.ts';
 import { measureScaling, scalingProblem } from '../util/scaling.test-helper.ts';
 import { discoverFeed } from './discover.ts';
