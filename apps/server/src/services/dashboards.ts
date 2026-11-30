@@ -430,6 +430,7 @@ export class DashboardService {
   private readonly userStorageBytes: number;
   /** Secret ids whose decryption failure was already logged; once per secret per process is enough. */
   private readonly undecryptableLogged = new Set<string>();
+  private readonly failureLogged = new Set<string>();
   private readonly uploads: UploadParser;
   private readonly uploadMaxCells: number;
   private readonly uploadMaxCellsAnonymous: number;
@@ -1756,12 +1757,14 @@ export class DashboardService {
         id: row.id,
         revision: row.revision,
         label: bindingLabel(bindings[i]!),
-        // A row that stopped opening between the check and a hop gets the same once-per-secret warning.
+        // A row that stopped opening between the check and a hop gets the same once-per-secret warning; any other
+        // failure the same generic refusal as before the request (safe-fetch passes a provider's error on as it is).
         provider: async (url, hop) => {
           try {
             return await provider(url, hop);
           } catch (e) {
-            if (isSecretError(e) && e.code === 'SECRET_UNREADABLE') this.warnUndecryptable(row.ref);
+            if (!isSecretError(e)) throw this.secretFailure(row.ref, e);
+            if (e.code === 'SECRET_UNREADABLE') this.warnUndecryptable(row.ref);
             throw e;
           }
         },
@@ -1769,9 +1772,9 @@ export class DashboardService {
     });
   }
 
-  /** The lasting refusal for a secret the up-front check could not use; anything else is not a secret matter. */
-  private credentialRefusal(id: string, e: unknown): unknown {
-    if (!isSecretError(e)) return e;
+  /** The lasting refusal for a secret the up-front check could not use. */
+  private credentialRefusal(id: string, e: unknown): HttpError {
+    if (!isSecretError(e)) return this.secretFailure(id, e);
     switch (e.code) {
       case 'SECRET_UNREADABLE':
         this.warnUndecryptable(id);
@@ -1787,6 +1790,18 @@ export class DashboardService {
         // A code a later vault version adds: still never sent without its credential.
         return unknownSecretError(e);
     }
+  }
+
+  /**
+   * A secret that failed for a reason that is not a vault refusal (a row of the wrong type, a database error): never
+   * sent, never quoted. The error's text can describe the row, so the log names only the secret and the error's class.
+   */
+  private secretFailure(id: string, e: unknown): HttpError {
+    if (!this.failureLogged.has(id)) {
+      this.failureLogged.add(id);
+      console.warn(`[patchbay] secret ${id} cannot be used: ${e instanceof Error ? e.name : typeof e}`);
+    }
+    return lastingError(403, CREDENTIAL_ERRORS.unavailable);
   }
 
   /** Once per secret per process: a dashboard refreshing every second must not flood the log. */

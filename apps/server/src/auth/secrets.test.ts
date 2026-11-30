@@ -390,6 +390,40 @@ describe('Secrets storage', () => {
     ).rejects.toBeInstanceOf(SecretUnreadableError);
   });
 
+  it('counts a row whose sealed value is not text as unreadable instead of failing the rotation', async () => {
+    const keyA = key();
+    const keyB = key();
+    const { db, alice, secrets } = setup(ring(keyA));
+    const good = secrets.create(alice.id, input, 'value-a-123');
+    const bad = secrets.create(alice.id, { ...input, name: 'Blob' }, 'value-b-123');
+    // The table is STRICT, so only a copy without types can hold a BLOB: a database edited by hand, or restored
+    // into a schema made by other tools.
+    db.exec(
+      'ALTER TABLE secrets RENAME TO secrets_typed; CREATE TABLE secrets AS SELECT * FROM secrets_typed;',
+    );
+    db.prepare("UPDATE secrets SET sealed = X'0102' WHERE id = ?").run(bad.id);
+    const before = raw(db, bad.id);
+    expect(before.type).toBe('blob');
+    const rotating = new Secrets(db, ring(keyB, [keyA]));
+    expect(rotating.rotate()).toEqual({ resealed: 1, unreadable: [{ id: bad.id, reason: 'not_openable' }] });
+    expect(raw(db, bad.id)).toEqual(before);
+    expect(raw(db, good.id).key_id).toBe(secretsKeyId(keyB, SECRETS_KEY_ID_LABEL));
+    await expect(resolve(rotating, alice.id, bad.id)).rejects.toBeInstanceOf(SecretUnreadableError);
+  });
+
+  it('keeps the secrets table STRICT, with a parameter name exactly when the placement needs one', () => {
+    const { db, alice, secrets } = setup(ring(key()));
+    const a = secrets.create(alice.id, input, 'value-a-123');
+    expect(() => db.prepare("UPDATE secrets SET sealed = X'01' WHERE id = ?").run(a.id)).toThrow();
+    expect(() => db.prepare("UPDATE secrets SET param_name = 'X-Key' WHERE id = ?").run(a.id)).toThrow();
+    const h = secrets.create(
+      alice.id,
+      { ...input, name: 'H', placement: 'header', paramName: 'X-Key' },
+      'v-12345678',
+    );
+    expect(() => db.prepare('UPDATE secrets SET param_name = NULL WHERE id = ?').run(h.id)).toThrow();
+  });
+
   it('says in the startup log why rows stay unreadable, counted by reason', () => {
     expect(unreadableSummary([])).toBe('');
     expect(

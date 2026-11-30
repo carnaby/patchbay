@@ -146,6 +146,7 @@ const MIGRATIONS: string[] = [
   CREATE INDEX tokens_client ON tokens(client_id);
   `,
   // 5: values are sealed as @carnaby/vault's text format (`v2.<iv>.<tag>.<ct>`) instead of the old binary layout.
+  // STRICT, so a column holds only its declared type (the vault reads `sealed` as text).
   // SQLite cannot change a column's type in place, and the old ciphertexts cannot be converted without decrypting
   // them during a migration, so the stored secrets are dropped and their owners enter them again. Datasets that still
   // reference a dropped id show "Credentials for this source are not available." until they are re-pointed.
@@ -158,7 +159,8 @@ const MIGRATIONS: string[] = [
     origin       TEXT NOT NULL,
     path_prefix  TEXT NOT NULL DEFAULT '/',
     placement    TEXT NOT NULL CHECK (placement IN ('bearer', 'header', 'query')),
-    param_name   TEXT,
+    -- A bearer token has no parameter name; a header or query secret always has one (the vault's binding rules).
+    param_name   TEXT CHECK ((placement = 'bearer') = (param_name IS NULL)),
     key_id       TEXT NOT NULL,
     sealed       TEXT NOT NULL,
     revision     INTEGER NOT NULL DEFAULT 1,
@@ -166,7 +168,7 @@ const MIGRATIONS: string[] = [
     updated_at   TEXT NOT NULL,
     last_used_at TEXT,
     UNIQUE (user_id, name)
-  );
+  ) STRICT;
   CREATE INDEX secrets_user ON secrets(user_id);
   `,
 ];

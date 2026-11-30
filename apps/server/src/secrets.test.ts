@@ -826,6 +826,80 @@ describe('credentials resolved through the vault', () => {
     }
   });
 
+  it('a sealed value that is not text takes the undecryptable path, never a raw TypeError', async () => {
+    const cookie = await env.login('blob-sealed@example.com');
+    const v = createCanary();
+    const s = await env.secret(cookie, { value: v.value });
+    const dash = await env.dashboard(cookie);
+    await env.ops(dash, cookie, [addDataset(http('orders', '/v1/orders', [s.id]))]);
+    // The table is STRICT; a copy without types stands in for a database edited or restored by hand.
+    env.deps.db.exec(
+      'PRAGMA foreign_keys = OFF; ALTER TABLE secrets RENAME TO secrets_typed; CREATE TABLE secrets AS SELECT * FROM secrets_typed; PRAGMA foreign_keys = ON;',
+    );
+    try {
+      env.deps.db.prepare("UPDATE secrets SET sealed = X'0102' WHERE id = ?").run(s.id);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const mark = api.requests.length;
+        const res = await env.call(`/api/dashboards/${dash}/data/orders`, { cookie });
+        expect(res.status, res.text).toBe(200);
+        expect(res.json).toMatchObject({ error: UNDECRYPTABLE, lasting: true });
+        expect(res.text).not.toMatch(/TypeError|split/);
+        expect(api.requests.length).toBe(mark);
+      } finally {
+        warn.mockRestore();
+      }
+    } finally {
+      env.deps.db.exec(
+        'PRAGMA foreign_keys = OFF; DROP TABLE secrets; ALTER TABLE secrets_typed RENAME TO secrets; PRAGMA foreign_keys = ON;',
+      );
+    }
+  });
+
+  it('any other failure of a secret is a lasting generic refusal, before the request and on a hop', async () => {
+    const cookie = await env.login('secret-failure@example.com');
+    const owner = env.deps.users.upsert({ email: 'secret-failure@example.com', name: 'F' });
+    const s = await env.secret(cookie);
+    const dash = await env.dashboard(cookie);
+    await env.ops(dash, cookie, [addDataset(http('orders', '/v1/orders', [s.id]))]);
+    const leak = 'internal-detail-x9';
+    const real = env.deps.secrets.resolverFor(owner.id);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      for (const failOnHop of [false, true]) {
+        let calls = 0;
+        // The up-front check is the first call, each hop the next ones.
+        const spy = vi.spyOn(env.deps.secrets, 'resolverFor').mockReturnValue({
+          resolveForHttp: async (...args: Parameters<typeof real.resolveForHttp>) => {
+            calls += 1;
+            if (!failOnHop || calls > 1) throw new TypeError(`sealed.split is not a function ${leak}`);
+            return real.resolveForHttp(...args);
+          },
+        } as never);
+        try {
+          const mark = api.requests.length;
+          const res = await env.call(`/api/dashboards/${dash}/data/orders?n=${String(failOnHop)}`, {
+            cookie,
+          });
+          expect(res.status, res.text).toBe(200);
+          expect(res.json, String(failOnHop)).toMatchObject({
+            error: 'Credentials for this source are not available.',
+            lasting: true,
+          });
+          expect(res.text).not.toMatch(/TypeError|split|internal-detail/);
+          expect(api.requests.length).toBe(mark);
+        } finally {
+          spy.mockRestore();
+        }
+      }
+      const about = warn.mock.calls.map((a) => a.join(' ')).filter((l) => l.includes(s.id));
+      expect(about.length).toBeGreaterThan(0);
+      expect(about.join('\n')).not.toContain(leak);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('a row whose binding the AAD refuses takes the undecryptable path', async () => {
     // Only a hand-edited database holds such a row: the API validates every binding field.
     const cookie = await env.login('aad-refused@example.com');

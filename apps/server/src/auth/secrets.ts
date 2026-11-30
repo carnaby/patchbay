@@ -95,8 +95,9 @@ function vaultRow(
     owner: r.user_id,
     revision: r.revision ?? 1,
     binding: bindingOf(r),
-    keyId: r.key_id ?? '',
-    sealed: r.sealed ?? '',
+    // A value of another type (a BLOB in a table edited by hand) never opens: it counts as unreadable, not as an error.
+    keyId: typeof r.key_id === 'string' ? r.key_id : '',
+    sealed: typeof r.sealed === 'string' ? r.sealed : '',
   };
 }
 
