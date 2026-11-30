@@ -19,9 +19,11 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
   - `ALLOW_PRIVATE_HOSTS` accepts `host:port` and `ip:port` entries (that port only). A name entry never reaches
     link-local or cloud metadata addresses; at save time a name listed only with other ports is refused.
   - Secret values echoed back by an API are replaced by `[REDACTED]`.
-  - A refused GET redirect (bad `Location`, or https to http) gets one combined message; transport failures say
-    `Request failed` or `Request failed: could not connect`; a non-2xx answer whose body is too large or too slow
-    shows the size or timeout message instead of `Upstream responded <status>`.
+  - Transport failures say `Request failed` or `Request failed: could not connect`.
+  - A secret cannot be bound to a private address the server could never reach (one `ALLOW_PRIVATE_HOSTS` does not
+    cover, or any private address on a server without the list).
+  - After a key change, the startup log says why secrets cannot be decrypted (a key that is not configured, or a row
+    damaged or changed in the database).
 - Node.js 24 or newer (`engines`, Docker image, CI).
 
 ### Fixed
