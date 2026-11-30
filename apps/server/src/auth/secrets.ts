@@ -260,9 +260,18 @@ export class Secrets {
     };
   }
 
-  /** The only way to a value: decrypts on every use, from the owner's row, for a target inside its binding. */
+  /**
+   * The only way to a value: decrypts on every use, from the owner's row, for a target inside its binding. Values
+   * stay out of the vault's process-wide set: patchbay redacts per request, and the set would only let `sanitize`
+   * confirm one owner's value in text shown to another.
+   */
   resolverFor(ownerId: string): SecretResolver<SecretUse> {
-    return new SecretResolver({ store: this.storeFor(ownerId), keyring: this.keyring, aadFor });
+    return new SecretResolver({
+      store: this.storeFor(ownerId),
+      keyring: this.keyring,
+      aadFor,
+      rememberValues: false,
+    });
   }
 
   /**

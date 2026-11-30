@@ -14,7 +14,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspect } from 'node:util';
-import type { SecretRow as VaultSecretRow } from '@carnaby/vault';
+import { getResolvedSecretValues, type SecretRow as VaultSecretRow } from '@carnaby/vault';
 import { type Canary, createCanary, type FakeServer, startFakeServer } from '@carnaby/vault/testing';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { fromJsonSchema, type JsonSchemaType } from '@modelcontextprotocol/server';
@@ -827,6 +827,21 @@ describe('credentials resolved through the vault', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it("a fetch with a secret leaves the vault's process-wide value set empty", async () => {
+    const cookie = await env.login('process-set@example.com');
+    const v = createCanary();
+    const s = await env.secret(cookie, { placement: 'header', paramName: 'X-API-Key', value: v.value });
+    const dash = await env.dashboard(cookie);
+    await env.ops(dash, cookie, [addDataset(http('orders', '/v1/orders', [s.id]))]);
+    const mark = api.requests.length;
+    const res = await env.call(`/api/dashboards/${dash}/data/orders`, { cookie });
+    expect(res.status, res.text).toBe(200);
+    // The value was really resolved and sent (the up-front check and every hop), yet never remembered.
+    expect(api.requests.slice(mark).map((r) => r.headers['x-api-key'])).toContain(v.value);
+    expect(getResolvedSecretValues()).not.toContain(v.value);
+    expect(getResolvedSecretValues()).toEqual([]);
   });
 
   it('an echoed secret never leaves the fetch', async () => {

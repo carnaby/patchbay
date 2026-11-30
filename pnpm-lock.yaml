@@ -227,7 +227,7 @@ packages:
     engines: {node: '>=24'}
 
   '@carnaby/vault@file:../../../kit/.packs/carnaby-vault-0.0.0.tgz':
-    resolution: {integrity: sha512-QTt3O2vxsvX0BqoTMGtOSrMwqifVj30BE+mubhruoAqHSdCRwbSnyLMS+gc/YYZswopPCRgucWe6IJvE2SV5cQ==, tarball: file:../../../kit/.packs/carnaby-vault-0.0.0.tgz}
+    resolution: {integrity: sha512-mbRd1WSRWi2YHBiCAQPj4VvTY5LS76ZW/Ec1XiLdUWvEyBvIeRYyPptZu5BTXpgomu3OV5ERPgOLY79goDpDfQ==, tarball: file:../../../kit/.packs/carnaby-vault-0.0.0.tgz}
     version: 0.0.0
     engines: {node: '>=24'}
 

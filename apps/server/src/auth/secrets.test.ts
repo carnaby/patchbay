@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspect } from 'node:util';
 import {
+  getResolvedSecretValues,
   type HttpSecretBinding,
   isV2Sealed,
   Keyring,
@@ -116,7 +117,7 @@ describe('Secrets storage', () => {
   const resolve = (secrets: Secrets, userId: string, id: string, url = ORDERS) =>
     secrets
       .resolverFor(userId)
-      .resolveForHttp(id, url, use)
+      .resolveForHttp(id, url, use, {})
       .then((c) => c.value);
   const revision = async (secrets: Secrets, userId: string, id: string) =>
     (await secrets.storeFor(userId).get(id))?.revision;
@@ -323,6 +324,14 @@ describe('Secrets storage', () => {
     expect(await resolve(fresh, alice.id, a.id)).toBe('value-a-new');
   });
 
+  it("never feeds the vault's process-wide value set", async () => {
+    // That set is for operator logs, and patchbay redacts per request; a value in it would only widen `sanitize`.
+    const { alice, secrets } = setup(ring(key()));
+    const a = secrets.create(alice.id, input, 'value-kept-out-1');
+    expect(await resolve(secrets, alice.id, a.id)).toBe('value-kept-out-1');
+    expect(getResolvedSecretValues()).toEqual([]);
+  });
+
   it('storeFor scopes to the owner', async () => {
     const keyring = ring(key());
     const { alice, bob, secrets } = setup(keyring);
@@ -377,7 +386,7 @@ describe('Secrets storage', () => {
     expect(raw(db, bad.id)).toEqual(before);
     expect(raw(db, good.id).key_id).toBe(secretsKeyId(keyB, SECRETS_KEY_ID_LABEL));
     await expect(
-      rotating.resolverFor(alice.id).resolveForHttp(bad.id, 'https://api.example.com/v1/orders', use),
+      rotating.resolverFor(alice.id).resolveForHttp(bad.id, 'https://api.example.com/v1/orders', use, {}),
     ).rejects.toBeInstanceOf(SecretUnreadableError);
   });
 
@@ -537,10 +546,12 @@ describe('the secrets table migration', () => {
       expect(userVersion(again)).toBe(5);
       const opened = await new Secrets(again, keyring)
         .resolverFor(alice.id)
-        .resolveForHttp(created.id, 'https://api.example.com/v1/orders', {
-          dashboardId: 'dash00000001',
-          datasetId: 'orders',
-        });
+        .resolveForHttp(
+          created.id,
+          'https://api.example.com/v1/orders',
+          { dashboardId: 'dash00000001', datasetId: 'orders' },
+          {},
+        );
       expect(opened.value).toBe('value-new-123');
       again.close();
     } finally {

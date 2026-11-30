@@ -1739,10 +1739,10 @@ export class DashboardService {
     const resolver = this.secrets.resolverFor(ownerId);
     const use: SecretUse = { dashboardId: target.id, datasetId: dataset.id };
     // Opened once up front, so a damaged ciphertext or a changed row is refused before any request; the value is
-    // dropped at once (it is resolved again per hop).
+    // dropped at once (it is resolved again per hop). No redactor: `url` is the address as written, no hop has run.
     for (const row of found) {
       try {
-        await resolver.resolveForHttp(row.ref, url, use);
+        await resolver.resolveForHttp(row.ref, url, use, {});
       } catch (e) {
         throw this.credentialRefusal(row.ref, e);
       }

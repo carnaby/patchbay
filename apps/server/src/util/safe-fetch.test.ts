@@ -524,6 +524,7 @@ describe('the layer against a fake upstream', () => {
       provider: staticHttpCredential({
         ref: 'sec_AAAAAAAAAAAAAAAA',
         value: secret.value,
+        rememberValues: false,
         binding: {
           kind: 'http',
           origin: api.origin,
@@ -588,7 +589,8 @@ describe('the layer against a fake upstream', () => {
   });
 
   it('redacts an error only with the values its own request sent: no confirmation oracle', async () => {
-    // Sending the value once puts it in the vault's process-wide set, which only operator logs may use.
+    // Sending the value once puts it in the vault's process-wide set (the default `rememberValues`, kept on purpose
+    // here: patchbay's own resolver never feeds the set, but errors must not use it even when it holds a value).
     const credential: Credential = {
       id: 'sec_BBBBBBBBBBBBBBBB',
       revision: 1,
