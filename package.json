@@ -31,10 +31,5 @@
     "@types/node": "^26.6.6",
     "typescript": "^7.0.2",
     "vitest": "^5.1.0"
-  },
-  "pnpm": {
-    "overrides": {
-      "@carnaby/safe-fetch": "file:C:/Users/dodus/work/kit/.packs/carnaby-safe-fetch-0.0.0.tgz"
-    }
   }
 }

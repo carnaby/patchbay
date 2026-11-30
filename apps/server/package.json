@@ -20,8 +20,8 @@
     "typecheck": "tsc -p ."
   },
   "dependencies": {
-    "@carnaby/safe-fetch": "file:C:/Users/dodus/work/kit/.packs/carnaby-safe-fetch-0.0.0.tgz",
-    "@carnaby/vault": "file:C:/Users/dodus/work/kit/.packs/carnaby-vault-0.0.0.tgz",
+    "@carnaby/safe-fetch": "^0.1.0",
+    "@carnaby/vault": "^0.1.0",
     "@hono/node-server": "^2.1.11",
     "@modelcontextprotocol/hono": "^2.0.2",
     "@modelcontextprotocol/server": "^2.4.0",
