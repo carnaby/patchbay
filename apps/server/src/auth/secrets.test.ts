@@ -395,12 +395,16 @@ describe('Secrets storage', () => {
     const a = secrets.create(alice.id, input, 'value-a-123');
     expect(() => db.prepare("UPDATE secrets SET sealed = X'01' WHERE id = ?").run(a.id)).toThrow();
     expect(() => db.prepare("UPDATE secrets SET param_name = 'X-Key' WHERE id = ?").run(a.id)).toThrow();
+    // Patchbay has no check of its own for a non-text binding or an unknown placement: the table refuses them.
+    expect(() => db.prepare("UPDATE secrets SET origin = X'01' WHERE id = ?").run(a.id)).toThrow();
     const h = secrets.create(
       alice.id,
       { ...input, name: 'H', placement: 'header', paramName: 'X-Key' },
       'v-12345678',
     );
     expect(() => db.prepare('UPDATE secrets SET param_name = NULL WHERE id = ?').run(h.id)).toThrow();
+    // On a header row the parameter-name rule holds either way, so only the placement CHECK can refuse this.
+    expect(() => db.prepare("UPDATE secrets SET placement = 'cookie' WHERE id = ?").run(h.id)).toThrow();
     // An empty name is no name: the vault refuses it (param_missing), and so does the table.
     expect(() => db.prepare("UPDATE secrets SET param_name = '' WHERE id = ?").run(h.id)).toThrow();
   });

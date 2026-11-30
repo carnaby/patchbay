@@ -193,8 +193,8 @@ unrecoverable, by design: users enter their secrets again, nothing else breaks.
 several), restart once, and check the log for `re-encrypted N secrets with the current SECRETS_KEY`. Then remove
 `SECRETS_KEY_PREVIOUS` and restart again. Rows that no configured key can open are left alone and counted in the log
 (`N secrets cannot be decrypted with the configured keys`, with the reason: a key that is not configured, a row
-damaged or changed in the database, or a malformed row); their owners see "could not be decrypted" and can replace
-the value.
+damaged or changed in the database, or a malformed row). Owners of the first two kinds see "could not be decrypted"
+and can replace the value; a malformed row has to be deleted and created again.
 
 **If the key and a copy of the database leak together**, rotation does not help: the old copy and the old key still
 decrypt. The credentials have to be revoked where they were issued. The admin page lists how many secrets each user
