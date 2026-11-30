@@ -345,9 +345,27 @@ describe('placement rules', () => {
     );
   });
 
-  it('takes the value limits from the package', () => {
+  it('takes the minimum from the package and keeps values to 2048 characters', () => {
     expect(SECRET_VALUE_MIN).toBe(SECRET_VALUE_MIN_HTTP);
-    expect(SECRET_VALUE_MAX).toBe(PACKAGE_VALUE_MAX);
+    // Lower than the package's own limit: every response is searched for each value sent, and the search slows with
+    // the value's length.
+    expect(SECRET_VALUE_MAX).toBe(2048);
+    expect(SECRET_VALUE_MAX).toBeLessThan(PACKAGE_VALUE_MAX);
+    expect(secretValueIssue('x'.repeat(2048), 'bearer')).toBeNull();
+    for (const placement of ['bearer', 'header', 'query'] as const) {
+      expect(secretValueIssue('x'.repeat(2049), placement), placement).toBe(
+        'The value must be at most 2048 characters',
+      );
+      // Before the other checks, as the package orders them.
+      expect(
+        secretValueIssue(
+          `${'x'.repeat(2049)}
+`,
+          placement,
+        ),
+        placement,
+      ).toBe('The value must be at most 2048 characters');
+    }
   });
 
   it("keeps the owner's header names", () => {
@@ -462,7 +480,7 @@ describe('placement rules', () => {
     const values: [ValueIssue, string, SecretPlacement, string][] = [
       ['value_empty', '', 'bearer', 'The value must be at least 8 characters'],
       ['value_too_short', 'short', 'bearer', 'The value must be at least 8 characters'],
-      ['value_too_long', 'x'.repeat(4097), 'bearer', 'The value must be at most 4096 characters'],
+      ['value_too_long', 'x'.repeat(4097), 'bearer', 'The value must be at most 2048 characters'],
       [
         'value_control_chars',
         'abcdefgh\n',

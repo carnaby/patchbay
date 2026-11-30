@@ -14,7 +14,6 @@ import {
   type BindingInputIssue,
   type HttpBindingMismatch,
   httpBindingMatches,
-  SECRET_VALUE_MAX as PACKAGE_VALUE_MAX,
   type ParamIssue,
   secretParamIssue as packageParamIssue,
   secretValueIssue as packageValueIssue,
@@ -35,7 +34,11 @@ export type SecretMode = 'off' | 'admins' | 'users';
 export const MAX_SECRETS_PER_SOURCE = 3;
 export const MAX_SECRETS_PER_USER = 20;
 export const SECRET_VALUE_MIN = SECRET_VALUE_MIN_HTTP;
-export const SECRET_VALUE_MAX = PACKAGE_VALUE_MAX;
+/**
+ * Lower than the package's own limit (4096): every response is searched for each value a request sent,
+ * and that search slows with the length of the value. API keys and tokens fit easily.
+ */
+export const SECRET_VALUE_MAX = 2048;
 
 /**
  * Error code of the server's 428 answer: the save would show data fetched with secrets on a public dashboard. The
@@ -221,7 +224,11 @@ export function secretParamIssue(
  * the server's decoding of it is a guess.
  */
 export function secretValueIssue(value: string, placement: SecretPlacement): string | null {
-  const issue: ValueIssue | null = packageValueIssue(value, { kind: 'http', placement });
+  // Patchbay's tighter limit, where the package checks its own: after emptiness, before everything else.
+  const issue: ValueIssue | null =
+    value.length > SECRET_VALUE_MAX
+      ? 'value_too_long'
+      : packageValueIssue(value, { kind: 'http', placement });
   switch (issue) {
     case null:
       return null;

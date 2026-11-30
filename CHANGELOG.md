@@ -15,7 +15,8 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
   `@carnaby/vault` packages. Behaviour that follows from it:
   - The request timeout covers the whole request including redirects (10 s by default).
   - A secret can no longer be sent as the `Authorization`, `Cookie`, `Set-Cookie` or `Sec-*` header (use the Bearer
-    placement for `Authorization`), and values must be plain ASCII.
+    placement for `Authorization`), and values must be plain ASCII and at most 2048 characters (was 4096): every
+    response is searched for the values its request sent, and that search slows with their length.
   - `ALLOW_PRIVATE_HOSTS` accepts `host:port` and `ip:port` entries (that port only). A name entry never reaches
     link-local or cloud metadata addresses. A dashboard that may use the list cannot save a URL for a name listed
     only with other ports, `https://` on the default port included.
