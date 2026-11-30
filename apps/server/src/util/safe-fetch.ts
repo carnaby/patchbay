@@ -12,7 +12,9 @@
 import {
   type CredentialProvider,
   type DnsResolver,
+  type HopContext,
   checkUrl as packageCheckUrl,
+  redactEchoJson,
   SafeFetchError,
   type SafeFetchErrorReason,
   safeFetch,
@@ -263,6 +265,11 @@ export interface FetchedText {
   url: string;
 }
 
+/** A fetched body with the credential values its request sent, on any hop; never kept beyond the request. */
+interface Fetched extends FetchedText {
+  sent: readonly string[];
+}
+
 interface Outbound {
   init: RequestInit;
   credentials: readonly Credential[];
@@ -279,13 +286,19 @@ interface Outbound {
  * request sent. Never the vault's process-wide redaction (`sanitize`): it would replace a value another request sent,
  * and so confirm a guess of it to whoever chose the redirect target.
  */
-async function fetchText(raw: string, request: Outbound): Promise<FetchedText> {
+async function fetchText(raw: string, request: Outbound): Promise<Fetched> {
   let hops = 0;
   let finalUrl = raw;
+  const sent = new Set<string>();
   try {
     const response = await safeFetch(raw, request.init, {
       privateHosts: request.privateHosts,
-      credentials: request.credentials.map((c) => c.provider),
+      // Each value a provider hands out is attached to its hop, so this request has sent it.
+      credentials: request.credentials.map(({ provider }) => async (url: URL, hop: HopContext) => {
+        const credential = await provider(url, hop);
+        sent.add(credential.value);
+        return credential;
+      }),
       // Called once per hop, before its credentials: the copy never carries a query secret.
       beforeHop: async (url) => {
         hops += 1;
@@ -303,7 +316,7 @@ async function fetchText(raw: string, request: Outbound): Promise<FetchedText> {
     }
     const text = await response.text();
     const contentType = (response.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
-    return { text, contentType, url: finalUrl };
+    return { text, contentType, url: finalUrl, sent: [...sent] };
   } catch (e) {
     throw toHttpError(e, {
       privateHosts: request.privateHosts !== null,
@@ -328,8 +341,10 @@ function parseJson(text: string, maxValues = Number.POSITIVE_INFINITY): unknown 
 }
 
 /**
- * Fetches JSON from an untrusted, user-supplied URL with SSRF protection, optionally with credentials. Echoes of a
- * credential in the body are redacted by the package before the body reaches this module.
+ * Fetches JSON from an untrusted, user-supplied URL with SSRF protection, optionally with credentials. The package
+ * redacts echoes of a credential that the raw body spells; the parsed values are walked again here, because the raw
+ * check misses some spellings: a value inside escaped JSON held in a string (`\/`, `\u00XX`), a digits-only value
+ * as a number in another notation, and a JSON body sent under a content type the package does not read as JSON.
  */
 export async function safeFetchJson(raw: string, options: SafeFetchOptions = {}): Promise<unknown> {
   const method = options.method ?? 'GET';
@@ -337,7 +352,7 @@ export async function safeFetchJson(raw: string, options: SafeFetchOptions = {})
   // Only a body gets a content type: an empty POST and a GET are sent exactly as before.
   const body = method === 'POST' && options.body !== undefined ? JSON.stringify(options.body) : undefined;
   if (body !== undefined) headers['content-type'] = 'application/json';
-  const { text } = await fetchText(raw, {
+  const { text, sent } = await fetchText(raw, {
     init: { method, headers, ...(body !== undefined ? { body } : {}) },
     credentials: options.credentials ?? [],
     privateHosts: options.privateHosts ?? null,
@@ -346,7 +361,8 @@ export async function safeFetchJson(raw: string, options: SafeFetchOptions = {})
     timeoutMs: options.timeoutMs,
     dnsResolver: options.dnsResolver,
   });
-  return parseJson(text, options.maxValues);
+  const parsed = parseJson(text, options.maxValues);
+  return sent.length > 0 ? redactEchoJson(parsed, sent) : parsed;
 }
 
 /**
@@ -362,7 +378,7 @@ export async function safeFetchText(
     dnsResolver?: DnsResolver;
   },
 ): Promise<FetchedText> {
-  return fetchText(raw, {
+  const { text, contentType, url } = await fetchText(raw, {
     init: { method: 'GET', headers: { accept: options.accept } },
     credentials: [],
     privateHosts: options.privateHosts ?? null,
@@ -370,4 +386,5 @@ export async function safeFetchText(
     timeoutMs: options.timeoutMs,
     dnsResolver: options.dnsResolver,
   });
+  return { text, contentType, url };
 }

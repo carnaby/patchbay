@@ -137,8 +137,31 @@ function answerApi(req: IncomingMessage, res: ServerResponse) {
       res.writeHead(200, { 'content-type': 'text/plain' });
       return res.end(`not json: ${auth} ${apiKey} ${req.url}`);
     case '/v1/nested':
+      // Deep nesting that also carries the credential, so the depth refusal is checked on an echoing body.
       res.writeHead(200, { 'content-type': 'application/json' });
-      return res.end('['.repeat(1_000_000) + ']'.repeat(1_000_000));
+      return res.end(`${'['.repeat(1_000_000)}${JSON.stringify(auth)}${']'.repeat(1_000_000)}`);
+    case '/v1/echo-nested':
+    case '/v1/echo-nested-upper':
+    case '/v1/echo-nested-plain': {
+      // A request dump stored as a JSON string, written by an encoder that escapes "/" (PHP): the value appears only
+      // as `\\\/` in the raw body, so a check of the raw text alone does not see it.
+      const dump = JSON.stringify({ authorization: auth }).split('/').join('\\/');
+      const type = {
+        '/v1/echo-nested': 'application/json',
+        '/v1/echo-nested-upper': 'application/JSON',
+        '/v1/echo-nested-plain': 'text/plain',
+      }[url.pathname]!;
+      res.writeHead(200, { 'content-type': type });
+      return res.end(JSON.stringify({ items: [{ id: 1, request: dump }] }));
+    }
+    case '/v1/echo-number':
+      // A digits-only key echoed as a JSON number in exponent notation: the raw body never spells its digits.
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(`{"items":[{"id":1,"n":${Number(apiKey ?? 0).toExponential()}}]}`);
+    case '/v1/echo-plain':
+      // JSON sent as text/plain, echoing the value raw inside a string.
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      return res.end(JSON.stringify({ items: [{ id: 1, token: auth?.replace(/^Bearer /, '') ?? null }] }));
     case '/v1/big':
       res.writeHead(200, {
         'content-type': 'application/json',
@@ -842,6 +865,42 @@ describe('credentials resolved through the vault', () => {
     expect(api.requests.slice(mark).map((r) => r.headers['x-api-key'])).toContain(v.value);
     expect(getResolvedSecretValues()).not.toContain(v.value);
     expect(getResolvedSecretValues()).toEqual([]);
+  });
+
+  it('redacts an echo the raw body hides: escaped JSON in a string, a number in exponent notation', async () => {
+    const cookie = await env.login('hidden-echo@example.com');
+    // "/" and "+" are the characters encoders treat differently.
+    const slashy = `sk_live_ab/c+d=${randomBytes(4).toString('hex')}`;
+    const digits = `9${randomBytes(4).readUInt32BE(0).toString().padStart(10, '1')}`;
+    const bearer = await env.secret(cookie, { value: slashy });
+    const keyed = await env.secret(cookie, { placement: 'header', paramName: 'X-API-Key', value: digits });
+    const dash = await env.dashboard(cookie);
+    await env.ops(dash, cookie, [
+      addDataset(http('nested', '/v1/echo-nested', [bearer.id])),
+      addDataset(http('upper', '/v1/echo-nested-upper', [bearer.id])),
+      addDataset(http('plain', '/v1/echo-nested-plain', [bearer.id])),
+      addDataset(http('number', '/v1/echo-number', [keyed.id])),
+    ]);
+    const leaked = (r: unknown) => {
+      const text = JSON.stringify(r);
+      return text.includes('sk_live_ab') || text.includes(digits.slice(1, 9));
+    };
+    for (const id of ['nested', 'upper', 'plain']) {
+      const r = await env.data(dash, id, cookie);
+      expect(r.error, id).toBeUndefined();
+      expect(r.table.rows, id).toEqual([{ id: 1, request: '[REDACTED]' }]);
+      expect(leaked(r), id).toBe(false);
+    }
+    const n = await env.data(dash, 'number', cookie);
+    expect(n.error).toBeUndefined();
+    expect(n.table.rows).toEqual([{ id: 1, n: '[REDACTED]' }]);
+    expect(leaked(n)).toBe(false);
+    // A raw echo in JSON sent as text/plain: the package redacts the text, which keeps this body valid JSON.
+    await env.ops(dash, cookie, [addDataset(http('plain-raw', '/v1/echo-plain', [bearer.id]))]);
+    const plain = await env.data(dash, 'plain-raw', cookie);
+    expect(plain.error).toBeUndefined();
+    expect(plain.table.rows).toEqual([{ id: 1, token: '[REDACTED]' }]);
+    expect(leaked(plain)).toBe(false);
   });
 
   it('an echoed secret never leaves the fetch', async () => {

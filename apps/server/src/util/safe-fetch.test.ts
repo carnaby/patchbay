@@ -58,6 +58,24 @@ const ctx: FailureContext = {
   credentials: [],
 };
 
+const BS = String.fromCharCode(92);
+
+/**
+ * Spellings of an echoed value that the package's check of the raw body does not see, so only the walk over the
+ * parsed values catches them (restored from the layer's own redaction tests before the package).
+ */
+const SPELLINGS: Record<string, (value: string) => string> = {
+  // A JSON document kept in a string by an encoder that escapes "/" (PHP).
+  jsonInString: (v) => JSON.stringify({ token: v }).split('/').join(`${BS}/`),
+  // Every character as \u00XX.
+  unicodeEscaped: (v) =>
+    `{"token":"${[...v].map((c) => `${BS}u${c.charCodeAt(0).toString(16).padStart(4, '0')}`).join('')}"}`,
+  // The same escaped document under a content type the package does not read as JSON.
+  upperType: (v) => JSON.stringify({ token: v }).split('/').join(`${BS}/`),
+  // A whole body whose only number is a digits-only value in exponent notation.
+  exponent: (v) => `{"items":[{"echo":${Number(v).toExponential()}}]}`,
+};
+
 const fail = (code: SafeFetchErrorCode, hop = 0, phase: 'url' | 'dns' | 'connect' | 'response' = 'url') =>
   new SafeFetchError(code, 'a package message', { hop, phase, host: 'a.lan' });
 
@@ -338,6 +356,16 @@ describe('the layer against a fake upstream', () => {
     api = await startFakeServer((req, res) => {
       // Answered once the body is in, so the recorded body is complete when a test reads it.
       req.on('end', () => {
+        if (req.url?.startsWith('/spelling/')) {
+          // Echoes the bearer value it received in the spelling the path names, as an API's request dump might.
+          const sent = (req.headers.authorization ?? '').replace(/^Bearer /, '');
+          const name = req.url.slice('/spelling/'.length);
+          const echo = SPELLINGS[name]?.(sent);
+          res.writeHead(200, {
+            'content-type': name === 'upperType' ? 'application/JSON' : 'application/json',
+          });
+          return res.end(name === 'exponent' ? echo : JSON.stringify({ items: [{ echo }] }));
+        }
         switch (req.url) {
           case '/ok':
             return json(res, 200, { ok: true });
@@ -415,6 +443,40 @@ describe('the layer against a fake upstream', () => {
       message: 'Upstream responded 404',
       lasting: false,
     });
+  });
+
+  it('redacts the values this request sent in every spelling of the parsed body', async () => {
+    const bearer = (id: string, value: string): Credential => ({
+      id,
+      revision: 1,
+      label: `${api.origin}/`,
+      provider: staticHttpCredential({
+        ref: id,
+        value,
+        rememberValues: false,
+        binding: { kind: 'http', origin: api.origin, pathPrefix: '/', placement: 'bearer', paramName: null },
+      }),
+    });
+    const slashy = 'sk_live_ab/c+d=Zz09';
+    const digits = '91234567891';
+    for (const [name, value] of [
+      ['jsonInString', slashy],
+      ['unicodeEscaped', slashy],
+      ['upperType', slashy],
+      ['exponent', digits],
+    ] as const) {
+      const credential = bearer('sec_CCCCCCCCCCCCCCCC', value);
+      const got = await safeFetchJson(`${api.origin}/spelling/${name}`, {
+        credentials: [credential],
+        privateHosts: local,
+      });
+      expect(got, name).toEqual({ items: [{ echo: '[REDACTED]' }] });
+      // Without the credential the same body comes back as it is: only a value this request sent is redacted.
+      const plain = (await safeFetchJson(`${api.origin}/spelling/${name}`, { privateHosts: local })) as {
+        items: { echo: unknown }[];
+      };
+      expect(plain.items[0]!.echo, name).not.toBe('[REDACTED]');
+    }
   });
 
   it('a large error body still says the status, whatever the byte limit', async () => {

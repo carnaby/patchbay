@@ -220,7 +220,9 @@ tables, the owner and the row cap), so a burst of viewers costs one run of the c
   cannot be used. A dataset whose secrets cannot all be resolved is never fetched without them. `safeFetchJson` (a thin layer in
   `util/safe-fetch.ts` over `@carnaby/safe-fetch`) keeps every SSRF rule, checks each secret's origin and path-prefix
   binding on every hop (a redirect elsewhere stops the
-  request), adds the header or query parameter to that hop only, and redacts echoed values from the response body text before patchbay parses it.
+  request), adds the header or query parameter to that hop only, and redacts echoed values from the response body text
+  before patchbay parses it. Patchbay then walks the parsed values once more with the values that request sent, for
+  spellings the raw text hides (escaped JSON inside a string, a number in exponent notation).
   Errors quote the document's URL, never the request. The HTTP cache key includes the owner, secret id and revision,
   so a public dataset never gets a secret-backed response, two users never share one, and replacing a value
   invalidates at once. Values are decrypted per request and never reach pipeline workers, which only see rows.
