@@ -7,7 +7,7 @@
  * validates a value the user is typing and never repeats it in its messages.
  *
  * The rules themselves come from `@carnaby/vault/binding` (no imports, no Node APIs, so it runs in the browser and in
- * pipeline workers too); this module keeps patchbay's names and turns the package's codes into English sentences.
+ * pipeline workers too); this module adds patchbay's own limits and turns the package's codes into English sentences.
  */
 
 import {
@@ -33,7 +33,6 @@ export type SecretMode = 'off' | 'admins' | 'users';
 
 export const MAX_SECRETS_PER_SOURCE = 3;
 export const MAX_SECRETS_PER_USER = 20;
-export const SECRET_VALUE_MIN = SECRET_VALUE_MIN_HTTP;
 /**
  * Lower than the package's own limit (4096): every response is searched for each value a request sent,
  * and that search slows with the length of the value. API keys and tokens fit easily.
@@ -144,10 +143,6 @@ export function bindingLabel(binding: SecretBinding): string {
   return `${binding.origin}${binding.pathPrefix}`;
 }
 
-/** Why a URL may not carry a secret: another origin, outside the path prefix, an ambiguous path, or a URL that
- * already has the query secret's parameter. */
-export type BindingMismatch = HttpBindingMismatch;
-
 /**
  * Whether a request to `url` may carry a secret with this binding. Checked for every request hop, so a redirect
  * cannot take a secret anywhere the user did not allow.
@@ -155,7 +150,7 @@ export type BindingMismatch = HttpBindingMismatch;
 export function bindingMatches(
   binding: SecretBinding & { placement?: SecretPlacement; paramName?: string | null },
   url: string,
-): { ok: true } | { ok: false; reason: BindingMismatch } {
+): { ok: true } | { ok: false; reason: HttpBindingMismatch } {
   return httpBindingMatches(
     {
       origin: binding.origin,
@@ -172,7 +167,7 @@ export function bindingMatches(
 /** A sentence for a mismatch, naming the secret's address (shown to the owner and their agents only). */
 export function bindingMismatchMessage(
   secret: SecretBinding & { name: string; paramName?: string | null },
-  reason: BindingMismatch,
+  reason: HttpBindingMismatch,
 ): string {
   const where = bindingLabel(secret);
   switch (reason) {
@@ -234,7 +229,7 @@ export function secretValueIssue(value: string, placement: SecretPlacement): str
       return null;
     case 'value_empty':
     case 'value_too_short':
-      return `The value must be at least ${SECRET_VALUE_MIN} characters`;
+      return `The value must be at least ${SECRET_VALUE_MIN_HTTP} characters`;
     case 'value_too_long':
       return `The value must be at most ${SECRET_VALUE_MAX} characters`;
     case 'value_control_chars':
