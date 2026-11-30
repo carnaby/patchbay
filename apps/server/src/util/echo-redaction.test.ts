@@ -58,18 +58,36 @@ describe('redactSentEchoes', () => {
   });
 
   it('scans adversarial strings in linear time when a digits-only value was sent', () => {
-    const run = '1'.repeat(1_000_000);
-    for (const [name, s] of [
-      ['digits after an exponent', `1e ${run}`],
-      ['digits before many exponents', `${run}e1`.repeat(1)],
-      ['many exponents', '1e'.repeat(500_000)],
-      ['digits and points', `${'1.'.repeat(500_000)}e5`],
-      ['exponent signs', '1e+'.repeat(300_000)],
-    ] as const) {
-      const started = performance.now();
-      expect(redactSentEchoes({ s }, ['91234567891']), name).toEqual({ s });
-      expect(performance.now() - started, name).toBeLessThan(1000);
+    // Compared with itself, not with a clock: four times the input may take about four times as long on any machine,
+    // a quadratic scan takes sixteen. The sizes keep a quadratic regression to seconds, not hours.
+    const shapes: [string, (n: number) => string][] = [
+      ['digits after an exponent', (n) => `1e ${'1'.repeat(n)}`],
+      ['digits before an exponent', (n) => `${'1'.repeat(n)}e1`],
+      ['many exponents', (n) => '1e'.repeat(n / 2)],
+      ['digits and points', (n) => `${'1.'.repeat(n / 2)}e5`],
+      ['exponent signs', (n) => '1e+'.repeat(n / 3)],
+    ];
+    const best = (s: string) => {
+      let fastest = Number.POSITIVE_INFINITY;
+      for (let i = 0; i < 3; i += 1) {
+        const started = performance.now();
+        expect(redactSentEchoes({ s }, ['91234567891'])).toEqual({ s });
+        fastest = Math.min(fastest, performance.now() - started);
+      }
+      // Below a few milliseconds the timer and the collector decide, not the scan.
+      return Math.max(fastest, 5);
+    };
+    for (const [name, make] of shapes) {
+      const ratio = best(make(200_000)) / best(make(50_000));
+      expect(ratio, name).toBeLessThan(8);
     }
+  });
+
+  it('never matches a value too long for a double by its non-finite number', () => {
+    // 400 digits: Number() makes it Infinity, which is also what JSON.parse makes of 1e999.
+    const value = '1'.repeat(400);
+    const parsed = { n: JSON.parse('1e999') as number, s: 'x 1e999', t: '-1e999' };
+    expect(redactSentEchoes(parsed, [value])).toBe(parsed);
   });
 
   it('searches strings over 64 kB only as they are and once unescaped (the documented limit)', () => {

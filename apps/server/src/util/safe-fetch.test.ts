@@ -434,9 +434,9 @@ describe('the layer against a fake upstream', () => {
           return res.end(name === 'exponent' ? echo : JSON.stringify({ items: [{ echo }] }));
         }
         if (req.url === '/adversarial') {
-          // A string the old exponent pattern scanned in quadratic time: hours for a few megabytes.
+          // A string the old exponent pattern scanned in quadratic time: about 35 s for this size, hours for megabytes.
           res.writeHead(200, { 'content-type': 'application/json' });
-          return res.end(JSON.stringify({ items: [{ s: `1e ${'1'.repeat(1_000_000)}` }] }));
+          return res.end(JSON.stringify({ items: [{ s: `1e ${'1'.repeat(300_000)}` }] }));
         }
         if (req.url === '/two-spellings') {
           // Each credential echoed in a spelling only the walk sees: the bearer two levels deep, the key as an exponent.
@@ -586,7 +586,7 @@ describe('the layer against a fake upstream', () => {
     }
   });
 
-  it('reads a megabyte of digits after an exponent in linear time when a digits-only value was sent', async () => {
+  it('reads a long run of digits after an exponent in linear time when a digits-only value was sent', async () => {
     const credential: Credential = {
       id: 'sec_GGGGGGGGGGGGGGGG',
       revision: 1,
@@ -603,9 +603,10 @@ describe('the layer against a fake upstream', () => {
       credentials: [credential],
       privateHosts: local,
     })) as { items: { s: string }[] };
-    expect(got.items[0]!.s).toHaveLength(1_000_003);
-    // Generous for a slow machine: the quadratic scan took minutes here.
-    expect(performance.now() - started).toBeLessThan(3000);
+    expect(got.items[0]!.s).toHaveLength(300_003);
+    // Linear takes milliseconds and the quadratic scan about 35 s: a bound of 10 s holds on a loaded runner and still
+    // fails the regression. The scaling itself is checked without a clock in echo-redaction.test.ts.
+    expect(performance.now() - started).toBeLessThan(10_000);
   });
 
   it('redacts the values of every credential of the request, each in its own hidden spelling', async () => {

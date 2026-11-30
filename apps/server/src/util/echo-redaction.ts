@@ -130,7 +130,10 @@ function numberMatcher(sent: readonly string[], numeric: readonly NumericValue[]
     ...sent.filter((v) => /^[0-9.eE+-]+$/.test(v)).map((v) => v.toLowerCase()),
     ...numeric.map((v) => v.text),
   ];
-  const rounded = new Set(numeric.filter((v) => v.text.length >= ROUNDED_FROM).map((v) => v.number));
+  // A value of 309 digits or more is Infinity as a number, which JSON.parse also makes of 1e999: never matched by it.
+  const rounded = new Set(
+    numeric.filter((v) => v.text.length >= ROUNDED_FROM && Number.isFinite(v.number)).map((v) => v.number),
+  );
   if (literals.length === 0) return () => false;
   return (n) => {
     if (rounded.has(Math.abs(n))) return true;
@@ -174,7 +177,12 @@ function exponentEcho(s: string, numeric: readonly NumericValue[]): boolean {
     if (end === digitsFrom) continue;
     const mantissa = significant(s.slice(start, e).replace('.', ''));
     const n = Number(s.slice(start, end));
-    if (numeric.some((v) => v.number === n || (mantissa.length >= MIN_DIGITS && mantissa === v.digits)))
+    if (
+      numeric.some(
+        (v) =>
+          (Number.isFinite(n) && v.number === n) || (mantissa.length >= MIN_DIGITS && mantissa === v.digits),
+      )
+    )
       return true;
   }
   return false;
