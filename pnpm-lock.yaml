@@ -222,12 +222,12 @@ packages:
     os: [win32]
 
   '@carnaby/safe-fetch@file:../../../kit/.packs/carnaby-safe-fetch-0.0.0.tgz':
-    resolution: {integrity: sha512-oJZS9GRe1/+YPwxlGVJYQuvs018kpQQjq1Z90Yg6EljOum3OiZ6J90Ev2Wii5vKsS/7GIPYLOw8Vv/ARYTyddA==, tarball: file:../../../kit/.packs/carnaby-safe-fetch-0.0.0.tgz}
+    resolution: {integrity: sha512-RwEZ+pEIoR+YJ6xY0rmp77m1TMNt+qiUi70TjD2USbNsx0aHThI3GPURFi00asvCLd5ohaBwjJ+jXDm6sD5JNA==, tarball: file:../../../kit/.packs/carnaby-safe-fetch-0.0.0.tgz}
     version: 0.0.0
     engines: {node: '>=24'}
 
   '@carnaby/vault@file:../../../kit/.packs/carnaby-vault-0.0.0.tgz':
-    resolution: {integrity: sha512-eEnlOnnQ8B3LEcJAO/kdXHRItlF9SMs1uhJRb+z/nogukszFYcDNTPekkdUSuaQ5vaSAJ4AXpQfme7trf7mZfg==, tarball: file:../../../kit/.packs/carnaby-vault-0.0.0.tgz}
+    resolution: {integrity: sha512-QTt3O2vxsvX0BqoTMGtOSrMwqifVj30BE+mubhruoAqHSdCRwbSnyLMS+gc/YYZswopPCRgucWe6IJvE2SV5cQ==, tarball: file:../../../kit/.packs/carnaby-vault-0.0.0.tgz}
     version: 0.0.0
     engines: {node: '>=24'}
 

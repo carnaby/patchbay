@@ -1749,9 +1749,9 @@ export class DashboardService {
         revision: row.revision,
         label: bindingLabel(bindings[i]!),
         // A row that stopped opening between the check and a hop gets the same once-per-secret warning.
-        provider: async (hop: URL) => {
+        provider: async (url, hop) => {
           try {
-            return await provider(hop);
+            return await provider(url, hop);
           } catch (e) {
             if (isSecretError(e) && e.code === 'SECRET_UNREADABLE') this.warnUndecryptable(row.ref);
             throw e;
