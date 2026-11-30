@@ -17,8 +17,10 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
   - A secret can no longer be sent as the `Authorization`, `Cookie`, `Set-Cookie` or `Sec-*` header (use the Bearer
     placement for `Authorization`), and values must be plain ASCII.
   - `ALLOW_PRIVATE_HOSTS` accepts `host:port` and `ip:port` entries (that port only). A name entry never reaches
-    link-local or cloud metadata addresses; at save time a name listed only with other ports is refused.
-  - Secret values echoed back by an API are replaced by `[REDACTED]`.
+    link-local or cloud metadata addresses. A dashboard that may use the list cannot save a URL for a name listed
+    only with other ports, `https://` on the default port included.
+  - Secret values echoed back by an API are replaced by `[REDACTED]`, also inside escaped JSON held in a string and
+    as numbers in another notation.
   - Transport failures say `Request failed` or `Request failed: could not connect`.
   - A secret cannot be bound to a private address the server could never reach (one `ALLOW_PRIVATE_HOSTS` does not
     cover, or any private address on a server without the list).
