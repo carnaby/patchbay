@@ -201,8 +201,12 @@ export function redactSentEchoes(parsed: unknown, sent: readonly string[]): unkn
   for (const s of strings) {
     probes.push(s);
     stands.push(s);
-    for (const form of deeper(s)) {
-      probes.push(form);
+    // The package undoes one level of every probe itself, so every second form is enough: the string covers levels 0
+    // and 1, the second form 2 and 3, the fourth 4 and 5. A first or third form that is the last one is covered by the
+    // probe before it.
+    const forms = deeper(s);
+    for (let i = 1; i < forms.length; i += 2) {
+      probes.push(forms[i]!);
       stands.push(s);
     }
   }
