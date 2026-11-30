@@ -1,10 +1,14 @@
 import {
+  BINDING_INPUT_ISSUES,
   type BindingInputIssue,
+  HTTP_BINDING_MISMATCHES,
   SECRET_VALUE_MAX as PACKAGE_VALUE_MAX,
   type ParamIssue,
   secretParamIssue as packageParamIssue,
   secretValueIssue as packageValueIssue,
   parseHttpBindingUrl,
+  SECRET_PARAM_ISSUES,
+  SECRET_VALUE_ISSUES,
   SECRET_VALUE_MIN_HTTP,
   SecretBindingInputError,
   type ValueIssue,
@@ -64,34 +68,16 @@ describe('an unknown package code', () => {
       unknownCode.value = null;
     }
   });
-});
 
-// Every code the package can return. A Record must name each key of the union exactly once, so a code added to the
-// package fails the typecheck here until the message table covers it.
-const BINDING_CODES: Record<BindingInputIssue, true> = {
-  url_invalid: true,
-  scheme_not_allowed: true,
-  credentials_in_url: true,
-  query_or_fragment: true,
-  plain_http_not_allowed: true,
-  path_unsafe: true,
-  path_too_long: true,
-};
-const PARAM_CODES: Record<ParamIssue, true> = {
-  param_not_allowed: true,
-  param_missing: true,
-  header_name_invalid: true,
-  header_reserved: true,
-  query_name_invalid: true,
-};
-const VALUE_CODES: Record<ValueIssue, true> = {
-  value_empty: true,
-  value_too_long: true,
-  value_too_short: true,
-  value_control_chars: true,
-  value_not_printable_ascii: true,
-  value_bearer_prefix: true,
-};
+  it('is none of the mismatches the package lists today', () => {
+    const secret = { origin: 'https://a.example', pathPrefix: '/', name: 'k', paramName: 'key' };
+    for (const reason of HTTP_BINDING_MISMATCHES) {
+      expect(bindingMismatchMessage(secret, reason), reason).not.toBe(
+        'This value cannot be used for a secret.',
+      );
+    }
+  });
+});
 
 const A = 'sec_AAAAAAAAAAAAAAAA';
 const B = 'sec_BBBBBBBBBBBBBBBB';
@@ -433,7 +419,7 @@ describe('placement rules', () => {
         input,
       ).toBe(text);
     }
-    expect(addresses.map((row) => row[0]).sort()).toEqual(Object.keys(BINDING_CODES).sort());
+    expect(addresses.map((row) => row[0]).sort()).toEqual([...BINDING_INPUT_ISSUES].sort());
 
     const params: [ParamIssue, SecretPlacement, string | null, string][] = [
       ['param_not_allowed', 'bearer', 'x', 'A bearer token has no parameter name'],
@@ -463,7 +449,7 @@ describe('placement rules', () => {
       expect(packageParamIssue(placement, name), `${placement} ${name}`).toBe(code);
       expect(secretParamIssue(placement, name), `${placement} ${name}`).toBe(text);
     }
-    expect([...new Set(params.map((row) => row[0]))].sort()).toEqual(Object.keys(PARAM_CODES).sort());
+    expect([...new Set(params.map((row) => row[0]))].sort()).toEqual([...SECRET_PARAM_ISSUES].sort());
 
     const values: [ValueIssue, string, SecretPlacement, string][] = [
       ['value_empty', '', 'bearer', 'The value must be at least 8 characters'],
@@ -482,7 +468,7 @@ describe('placement rules', () => {
       expect(packageValueIssue(value, { kind: 'http', placement }), code).toBe(code);
       expect(secretValueIssue(value, placement), code).toBe(text);
     }
-    expect(values.map((row) => row[0]).sort()).toEqual(Object.keys(VALUE_CODES).sort());
+    expect(values.map((row) => row[0]).sort()).toEqual([...SECRET_VALUE_ISSUES].sort());
   });
 
   it('detects secrets that would write the same slot', () => {
