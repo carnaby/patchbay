@@ -48,6 +48,10 @@ vi.mock('@carnaby/vault/binding', async (importOriginal) => {
       unknownCode.value ?? actual.secretParamIssue(...args),
     secretValueIssue: (...args: Parameters<typeof actual.secretValueIssue>) =>
       unknownCode.value ?? actual.secretValueIssue(...args),
+    parseHttpBindingUrl: (...args: Parameters<typeof actual.parseHttpBindingUrl>) => {
+      if (unknownCode.value) throw new actual.SecretBindingInputError(unknownCode.value as never);
+      return actual.parseHttpBindingUrl(...args);
+    },
   };
 });
 
@@ -64,6 +68,10 @@ describe('an unknown package code', () => {
           'a_code_from_a_newer_release' as never,
         ),
       ).toBe(refusal);
+      // A binding refusal says something too: an empty message would leave the dialog's Save disabled silently.
+      expect(() => parseBinding('https://api.example.com/v1/')).toThrow(
+        new BindingError('This address cannot be used for a secret.'),
+      );
     } finally {
       unknownCode.value = null;
     }

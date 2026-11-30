@@ -95,7 +95,7 @@ export function parseBinding(input: string, options: { privateHosts?: boolean } 
     // Which host may take plain http:// is the server's decision (it knows the list), so here every host may.
     binding = parseHttpBindingUrl(input, local ? { allowPlainHttp: () => true } : {});
   } catch (e) {
-    if (e instanceof SecretBindingInputError) throw new BindingError(BINDING_MESSAGES[e.code]);
+    if (e instanceof SecretBindingInputError) throw new BindingError(bindingMessage(e.code));
     throw e;
   }
   // The package accepts any https port, but without private hosts data sources may only use the default one (see
@@ -125,6 +125,16 @@ const BINDING_MESSAGES: Record<BindingInputIssue, string> = {
     'The path must not contain encoded slashes, backslashes, percent signs or semicolons, invalid escapes or look-alike dots and slashes',
   path_too_long: 'The path is too long',
 };
+
+/**
+ * The sentence for a binding code. The table is exhaustive only against the installed package: a later 0.1.x release
+ * can add a code without a new typecheck, which then gets a general refusal instead of an empty message.
+ */
+function bindingMessage(code: BindingInputIssue): string {
+  return Object.hasOwn(BINDING_MESSAGES, code)
+    ? BINDING_MESSAGES[code]
+    : 'This address cannot be used for a secret.';
+}
 
 /** The binding as one string, for messages: "https://api.example.com/v1/". */
 export function bindingLabel(binding: SecretBinding): string {
