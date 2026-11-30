@@ -547,8 +547,8 @@ describe('the layer against a fake upstream', () => {
     ).resolves.toMatchObject({ text: '<rss/>', url: `http://api.test:${api.port}/feed` });
   });
 
-  it('sanitizes every message: a value sent earlier in this process never comes back in an error', async () => {
-    // Sending the value once puts it in the process redaction set.
+  it('redacts an error only with the values its own request sent: no confirmation oracle', async () => {
+    // Sending the value once puts it in the vault's process-wide set, which only operator logs may use.
     const credential: Credential = {
       id: 'sec_BBBBBBBBBBBBBBBB',
       revision: 1,
@@ -563,15 +563,29 @@ describe('the layer against a fake upstream', () => {
       safeFetchJson(`${api.origin}/ok`, { credentials: [credential], privateHosts: local }),
     ).resolves.toEqual({ ok: true });
     // A later request without credentials is redirected to a host that spells the value; its DNS answer is refused.
+    // Redacting it would tell whoever chose that host that it guessed a value another request sent.
     const e = await safeFetchJson(`${api.origin}/to-echo-host`, {
       privateHosts: local,
       dnsResolver: fakeResolver(['10.9.9.9']),
     }).catch((x: unknown) => x);
     expect(e).toBeInstanceOf(HttpError);
-    expect(e).toMatchObject({ status: 400, lasting: false });
-    expect((e as HttpError).message).toContain('[REDACTED]');
-    expect((e as HttpError).message).toContain('is not covered by this server');
-    echoHost.assertAbsent(e);
+    expect(e).toMatchObject({
+      status: 400,
+      lasting: false,
+      message: URL_MESSAGES.notListed(`${echoHost.value}.example`),
+    });
+    // The same redirect of a request that sends the value stops at the binding and never names the host.
+    const own = await safeFetchJson(`${api.origin}/to-echo-host`, {
+      credentials: [credential],
+      privateHosts: local,
+      dnsResolver: fakeResolver(['10.9.9.9']),
+    }).catch((x: unknown) => x);
+    expect(own).toMatchObject({
+      status: 502,
+      lasting: false,
+      message: `The API redirected to another address. Credentials are only sent to ${api.origin}/, so the request was stopped.`,
+    });
+    echoHost.assertAbsent(own);
   });
 });
 

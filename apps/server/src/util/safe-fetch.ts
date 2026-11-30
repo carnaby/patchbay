@@ -17,7 +17,7 @@ import {
   type SafeFetchErrorReason,
   safeFetch,
 } from '@carnaby/safe-fetch';
-import { isSecretError, sanitize } from '@carnaby/vault';
+import { isSecretError } from '@carnaby/vault';
 import { CREDENTIAL_ERRORS } from '@patchbay/core';
 import { HttpError, lastingError } from './errors.ts';
 import { jsonShapeProblem, MAX_JSON_DEPTH } from './json-shape.ts';
@@ -255,7 +255,12 @@ interface Outbound {
   dnsResolver?: DnsResolver | undefined;
 }
 
-/** One request through the guard: the 2xx body as text, or an HttpError whose message is sanitized. */
+/**
+ * One request through the guard: the 2xx body as text, or an HttpError. Its text is patchbay's own plus at most a host
+ * name: the host of the address as written, or of a redirect hop, from which the package has removed the values this
+ * request sent. Never the vault's process-wide redaction (`sanitize`): it would replace a value another request sent,
+ * and so confirm a guess of it to whoever chose the redirect target.
+ */
 async function fetchText(raw: string, request: Outbound): Promise<FetchedText> {
   let hops = 0;
   let finalUrl = raw;
@@ -282,14 +287,12 @@ async function fetchText(raw: string, request: Outbound): Promise<FetchedText> {
     const contentType = (response.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
     return { text, contentType, url: finalUrl };
   } catch (e) {
-    const err = toHttpError(e, {
+    throw toHttpError(e, {
       privateHosts: request.privateHosts !== null,
       maxBytes: request.maxBytes,
       hop: Math.max(0, hops - 1),
       credentials: request.credentials,
     });
-    // The last guard: patchbay no longer holds the values, the vault remembers every one it handed out.
-    throw new HttpError(err.status, sanitize(err.message), undefined, { lasting: err.lasting });
   }
 }
 
