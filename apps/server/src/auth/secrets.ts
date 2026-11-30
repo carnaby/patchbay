@@ -85,11 +85,12 @@ const bindingOf = (r: BoundColumns): HttpSecretBinding => ({
   paramName: typeof r.param_name === 'string' ? r.param_name : null,
 });
 
-/** A row whose columns are not all of their declared type: only a database edited or restored by hand holds one. */
+/**
+ * A row whose identity or binding columns are not all of their declared type: only a database edited or restored by
+ * hand holds one. The key id and the sealed value are left out: a new value overwrites both, so it repairs them.
+ */
 const malformed = (r: SecretRow): boolean =>
-  [r.id, r.user_id, r.origin, r.path_prefix, r.placement, r.key_id, r.sealed].some(
-    (v) => typeof v !== 'string',
-  ) ||
+  [r.id, r.user_id, r.origin, r.path_prefix, r.placement].some((v) => typeof v !== 'string') ||
   !['bearer', 'header', 'query'].includes(r.placement) ||
   (r.param_name !== null && typeof r.param_name !== 'string');
 

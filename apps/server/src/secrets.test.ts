@@ -875,11 +875,16 @@ describe('credentials resolved through the vault', () => {
       env.deps.db.prepare("UPDATE secrets SET param_name = X'3432' WHERE id = ?").run(query.id);
       env.deps.db.prepare("UPDATE secrets SET origin = X'0102' WHERE id = ?").run(bearer.id);
       const mark = api.requests.length;
-      for (const id of ['query', 'bearer']) {
+      // The parameter name read as empty: the row no longer opens under its own binding (bindingOf's guard). The origin
+      // read as empty: the URL is outside the binding.
+      for (const [id, message] of [
+        ['query', UNDECRYPTABLE],
+        ['bearer', 'Credentials for this source are bound to another address.'],
+      ] as const) {
         const res = await env.call(`/api/dashboards/${dash}/data/${id}`, { cookie });
         expect(res.status, res.text).toBe(200);
         expect(res.json.lasting, id).toBe(true);
-        expect(res.json.error, id).toMatch(/^Credentials /);
+        expect(res.json.error, id).toBe(message);
         expect(res.text, id).not.toMatch(/TypeError|toLowerCase|is not a function/);
       }
       expect(api.requests.length).toBe(mark);
@@ -894,6 +899,78 @@ describe('credentials resolved through the vault', () => {
           'This secret is damaged in the database and cannot take a new value. Delete it and create it again.',
         );
       }
+    } finally {
+      warn.mockRestore();
+      env.deps.db.exec(
+        'PRAGMA foreign_keys = OFF; DROP TABLE secrets; ALTER TABLE secrets_typed RENAME TO secrets; PRAGMA foreign_keys = ON;',
+      );
+    }
+  });
+
+  it('a failing read of the rows themselves gets the same refusals, never the error', async () => {
+    const cookie = await env.login('store-get@example.com');
+    const owner = env.deps.users.upsert({ email: 'store-get@example.com', name: 'G' });
+    const s = await env.secret(cookie);
+    const dash = await env.dashboard(cookie);
+    await env.ops(dash, cookie, [addDataset(http('orders', '/v1/orders', [s.id]))]);
+    const real = env.deps.secrets.storeFor(owner.id);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      for (const [error, lasting] of [
+        [new TypeError('row.binding is not a function store-detail-x9'), true],
+        [Object.assign(new Error('disk I/O error store-detail-x9'), { code: 'ERR_SQLITE_ERROR' }), undefined],
+      ] as const) {
+        const spy = vi.spyOn(env.deps.secrets, 'storeFor').mockReturnValue({
+          ...real,
+          get: async () => {
+            throw error;
+          },
+        });
+        try {
+          const mark = api.requests.length;
+          const res = await env.call(`/api/dashboards/${dash}/data/orders`, { cookie });
+          expect(res.status, res.text).toBe(200);
+          expect(res.json.error).toBe('Credentials for this source are not available.');
+          expect(res.json.lasting, error.name).toBe(lasting);
+          expect(res.text).not.toMatch(/store-detail|not a function|I\/O/);
+          expect(api.requests.length).toBe(mark);
+        } finally {
+          spy.mockRestore();
+        }
+      }
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('a new value repairs a row whose sealed value or key id is not text', async () => {
+    const cookie = await env.login('blob-repair@example.com');
+    const sealedBad = await env.secret(cookie);
+    const keyBad = await env.secret(cookie);
+    const dash = await env.dashboard(cookie);
+    await env.ops(dash, cookie, [
+      addDataset(http('sealed', '/v1/orders', [sealedBad.id])),
+      addDataset(http('key', '/v1/orders?k=1', [keyBad.id])),
+    ]);
+    env.deps.db.exec(
+      'PRAGMA foreign_keys = OFF; ALTER TABLE secrets RENAME TO secrets_typed; CREATE TABLE secrets AS SELECT * FROM secrets_typed; PRAGMA foreign_keys = ON;',
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      env.deps.db.prepare("UPDATE secrets SET sealed = X'0102' WHERE id = ?").run(sealedBad.id);
+      env.deps.db.prepare('UPDATE secrets SET key_id = CAST(key_id AS BLOB) WHERE id = ?').run(keyBad.id);
+      expect((await env.data(dash, 'sealed', cookie)).error).toBe(UNDECRYPTABLE);
+      // The value is exactly what a new one overwrites, so replacing it is the repair.
+      for (const s of [sealedBad, keyBad]) {
+        const res = await env.call(`/api/secrets/${s.id}/value`, {
+          method: 'PUT',
+          body: { value: value() },
+          cookie,
+        });
+        expect(res.status, res.text).toBe(200);
+      }
+      for (const id of ['sealed', 'key'])
+        expect((await env.data(dash, id, cookie)).error, id).toBeUndefined();
     } finally {
       warn.mockRestore();
       env.deps.db.exec(
