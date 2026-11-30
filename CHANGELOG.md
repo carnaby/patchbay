@@ -25,8 +25,10 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
     a hash or any other transformation. A response whose redaction breaks its JSON fails as not valid JSON instead.
   - A secret row that is damaged in the database is refused like an undecryptable one; a failure that may pass (a
     locked database) is retried as usual instead of being treated as lasting.
-  - A URL whose host `ALLOW_PRIVATE_HOSTS` names only with other ports is refused with a message that names those
-    ports.
+  - When an editor who may use `ALLOW_PRIVATE_HOSTS` saves a URL whose host the list names only with other ports, the
+    refusal names those ports. Errors when data loads never quote the list, since viewers of a public dashboard read
+    them.
+  - A secret whose stored value is damaged can be repaired by replacing its value.
   - Transport failures say `Request failed` or `Request failed: could not connect`.
   - A secret cannot be bound to a private address the server could never reach (one `ALLOW_PRIVATE_HOSTS` does not
     cover, or any private address on a server without the list).
