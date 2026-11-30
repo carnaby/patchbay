@@ -43,6 +43,35 @@ describe('redactSentEchoes', () => {
     });
   });
 
+  it('finds an exponent by its digits too, whatever its exponent says', () => {
+    // Not the value's number (the exponent is wrong), but every one of its digits.
+    expect(redactSentEchoes({ s: 'x=1.23456789012345678901e5' }, ['123456789012345678901'])).toEqual({
+      s: R,
+    });
+    expect(redactSentEchoes({ s: 'x=1.2345e5' }, ['123456789012345678901'])).toEqual({ s: 'x=1.2345e5' });
+  });
+
+  it('undoes percent-encoding repeated more often than the package does (six times)', () => {
+    let s = 'sk_live_ab/c+d=Zz09';
+    for (let i = 0; i < 6; i += 1) s = encodeURIComponent(s);
+    expect(redactSentEchoes({ t: s }, ['sk_live_ab/c+d=Zz09'])).toEqual({ t: R });
+  });
+
+  it('scans adversarial strings in linear time when a digits-only value was sent', () => {
+    const run = '1'.repeat(1_000_000);
+    for (const [name, s] of [
+      ['digits after an exponent', `1e ${run}`],
+      ['digits before many exponents', `${run}e1`.repeat(1)],
+      ['many exponents', '1e'.repeat(500_000)],
+      ['digits and points', `${'1.'.repeat(500_000)}e5`],
+      ['exponent signs', '1e+'.repeat(300_000)],
+    ] as const) {
+      const started = performance.now();
+      expect(redactSentEchoes({ s }, ['91234567891']), name).toEqual({ s });
+      expect(performance.now() - started, name).toBeLessThan(1000);
+    }
+  });
+
   it('redacts keys and a top-level string or number', () => {
     expect(redactSentEchoes({ 'sk_live_key-123456': 1 }, ['sk_live_key-123456'])).toEqual({ [R]: 1 });
     expect(redactSentEchoes('sk_live_key-123456', ['sk_live_key-123456'])).toBe(R);

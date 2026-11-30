@@ -376,6 +376,11 @@ describe('the layer against a fake upstream', () => {
           });
           return res.end(name === 'exponent' ? echo : JSON.stringify({ items: [{ echo }] }));
         }
+        if (req.url === '/adversarial') {
+          // A string the old exponent pattern scanned in quadratic time: hours for a few megabytes.
+          res.writeHead(200, { 'content-type': 'application/json' });
+          return res.end(JSON.stringify({ items: [{ s: `1e ${'1'.repeat(1_000_000)}` }] }));
+        }
         if (req.url === '/two-spellings') {
           // Each credential echoed in a spelling only the walk sees: the bearer two levels deep, the key as an exponent.
           const bearer = (req.headers.authorization ?? '').replace(/^Bearer /, '');
@@ -509,6 +514,28 @@ describe('the layer against a fake upstream', () => {
       };
       expect(plain.items[0]!.echo, name).not.toBe('[REDACTED]');
     }
+  });
+
+  it('reads a megabyte of digits after an exponent in linear time when a digits-only value was sent', async () => {
+    const credential: Credential = {
+      id: 'sec_GGGGGGGGGGGGGGGG',
+      revision: 1,
+      label: `${api.origin}/`,
+      provider: staticHttpCredential({
+        ref: 'sec_GGGGGGGGGGGGGGGG',
+        value: '91234567891',
+        rememberValues: false,
+        binding: { kind: 'http', origin: api.origin, pathPrefix: '/', placement: 'bearer', paramName: null },
+      }),
+    };
+    const started = performance.now();
+    const got = (await safeFetchJson(`${api.origin}/adversarial`, {
+      credentials: [credential],
+      privateHosts: local,
+    })) as { items: { s: string }[] };
+    expect(got.items[0]!.s).toHaveLength(1_000_003);
+    // Generous for a slow machine: the quadratic scan took minutes here.
+    expect(performance.now() - started).toBeLessThan(3000);
   });
 
   it('redacts the values of every credential of the request, each in its own hidden spelling', async () => {

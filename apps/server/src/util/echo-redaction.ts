@@ -33,7 +33,6 @@ const JSON_ESCAPES: Record<string, string> = {
 };
 const ESCAPE = /\\(u[0-9a-fA-F]{4}|["\\/bfnrt])/g;
 const PERCENT_RUN = /(?:%[0-9a-fA-F]{2})+/g;
-const EXPONENT = /\d+(?:\.\d+)?[eE][+-]?\d+/g;
 
 const unescapeJson = (s: string) =>
   s.replace(ESCAPE, (_, code: string) =>
@@ -66,8 +65,17 @@ function deeper(s: string): string[] {
   return out;
 }
 
-/** Digits without leading or trailing zeros: how a value and an exponent's mantissa are compared. */
-const significant = (digits: string) => digits.replace(/^0+/, '').replace(/0+$/, '');
+/**
+ * Digits without leading or trailing zeros: how a value and an exponent's mantissa are compared. Trimmed by index, not
+ * by `/0+$/`, which retries from every zero of a long run.
+ */
+function significant(digits: string): string {
+  let start = 0;
+  let end = digits.length;
+  while (start < end && digits.charCodeAt(start) === 48) start += 1;
+  while (end > start && digits.charCodeAt(end - 1) === 48) end -= 1;
+  return digits.slice(start, end);
+}
 
 interface NumericValue {
   number: number;
@@ -102,12 +110,41 @@ function numberMatcher(sent: readonly string[], numeric: readonly NumericValue[]
   };
 }
 
-/** An exponent-notation number in a string that spells a digits-only value (by value, or by all its digits). */
+const isDigit = (c: number) => c >= 48 && c <= 57;
+/** Exponent digits read after the `e`: a double's exponent has at most three. */
+const EXPONENT_DIGITS = 3;
+
+/**
+ * An exponent-notation number in a string that spells a digits-only value (by value, or by all its digits). A scan,
+ * not a regular expression: the string comes from the upstream, and a pattern that retries from every digit of a
+ * long run takes quadratic time. From each `e`, it reads back over digits and at most one point, which stops at the
+ * previous `e`, so every character is read back at most once, and forward over a sign and a few digits.
+ */
 function exponentEcho(s: string, numeric: readonly NumericValue[]): boolean {
-  if (numeric.length === 0 || !/\d[eE]/.test(s)) return false;
-  for (const token of s.match(EXPONENT) ?? []) {
-    const mantissa = significant(token.split(/[eE]/)[0]!.replace('.', ''));
-    const n = Number(token);
+  if (numeric.length === 0) return false;
+  // A mantissa longer than the longest value (plus a point and a leading zero) cannot spell one.
+  const longest = Math.max(...numeric.map((v) => v.text.length)) + 2;
+  for (let e = s.search(/[eE]/); e !== -1 && e < s.length; e += 1) {
+    const c = s.charCodeAt(e);
+    if (c !== 101 && c !== 69) continue;
+    let start = e;
+    let point = false;
+    while (start > 0) {
+      const before = s.charCodeAt(start - 1);
+      if (isDigit(before)) start -= 1;
+      else if (before === 46 && !point) {
+        point = true;
+        start -= 1;
+      } else break;
+    }
+    if (start === e || e - start > longest) continue;
+    let end = e + 1;
+    if (s[end] === '+' || s[end] === '-') end += 1;
+    const digitsFrom = end;
+    while (end < s.length && end - digitsFrom < EXPONENT_DIGITS && isDigit(s.charCodeAt(end))) end += 1;
+    if (end === digitsFrom) continue;
+    const mantissa = significant(s.slice(start, e).replace('.', ''));
+    const n = Number(s.slice(start, end));
     if (numeric.some((v) => v.number === n || (mantissa.length >= MIN_DIGITS && mantissa === v.digits)))
       return true;
   }
