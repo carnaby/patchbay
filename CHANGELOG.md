@@ -22,8 +22,8 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
   - Transport failures say `Request failed` or `Request failed: could not connect`.
   - A secret cannot be bound to a private address the server could never reach (one `ALLOW_PRIVATE_HOSTS` does not
     cover, or any private address on a server without the list).
-  - After a key change, the startup log says why secrets cannot be decrypted (a key that is not configured, or a row
-    damaged or changed in the database).
+  - After a key change, the startup log says why secrets cannot be decrypted (a key that is not configured, a row
+    damaged or changed in the database, or a malformed row).
 - Node.js 24 or newer (`engines`, Docker image, CI).
 
 ### Fixed
