@@ -84,6 +84,10 @@ const SPELLINGS: Record<string, (value: string) => string> = {
   exponent: (v) => `{"items":[{"echo":${Number(v).toExponential()}}]}`,
   // The same digits in exponent notation inside a string.
   exponentInString: (v) => `${v[0]}.${v.slice(1)}e${v.length - 1}`,
+  // A JSON document URL-encoded into a string (a logged query string): its escapes show only after decoding.
+  urlEncodedJson: (v) => encodeURIComponent(JSON.stringify({ token: v })),
+  urlEncodedPhp: (v) => encodeURIComponent(phpSlash(JSON.stringify({ token: v }))),
+  formEncodedJson: (v) => new URLSearchParams({ q: JSON.stringify({ token: v }) }).toString(),
 };
 
 const fail = (code: SafeFetchErrorCode, hop = 0, phase: 'url' | 'dns' | 'connect' | 'response' = 'url') =>
@@ -527,13 +531,26 @@ describe('the layer against a fake upstream', () => {
       ['exponent', beyondDouble],
       ['exponent', long],
       ['exponentInString', long],
+      ['urlEncodedJson', quoted],
+      ['urlEncodedPhp', slashy],
+      ['formEncodedJson', quoted],
+      // A value that holds a percent escape itself must not be decoded away before it is compared.
+      ['nested2Std', 'sk_live_%41bc/d+e=Zz09'],
+      ['nested2Php', 'sk_live_%41bc/d+e=Zz09'],
+      ['urlEncodedPhp', 'sk_live_%41bc/d+e=Zz09'],
     ] as const) {
       const credential = bearer('sec_CCCCCCCCCCCCCCCC', value);
       const got = await safeFetchJson(`${api.origin}/spelling/${name}`, {
         credentials: [credential],
         privateHosts: local,
       });
-      expect(got, `${name} ${value}`).toEqual({ items: [{ echo: '[REDACTED]' }] });
+      // Replaced whole, or (where the package found the value as it is) in place, with no part of the value left.
+      const echo = (got as { items: { echo: unknown }[] }).items[0]!.echo;
+      expect(
+        typeof echo === 'string' && echo.includes('[REDACTED]'),
+        `${name} ${value} ${String(echo)}`,
+      ).toBe(true);
+      expect(String(echo), `${name} ${value}`).not.toMatch(/sk_live|sk"live|sk\\|90071|12345678|91234567/i);
       // Without the credential the same body comes back as it is: only a value this request sent is redacted.
       const plain = (await safeFetchJson(`${api.origin}/spelling/${name}`, { privateHosts: local })) as {
         items: { echo: unknown }[];

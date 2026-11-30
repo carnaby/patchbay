@@ -21,9 +21,11 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
     link-local or cloud metadata addresses. A dashboard that may use the list cannot save a URL for a name listed
     only with other ports, `https://` on the default port included.
   - Secret values an API echoes back in a JSON response are replaced by `[REDACTED]`: as sent, in any letter case,
-    URL-encoded, JSON-escaped (also inside JSON documents kept as strings, up to five levels deep), as base64, and a
-    digits-only value also as a number in another notation. Not caught: a partial echo (the last four characters, say),
-    a hash or any other transformation. A response whose redaction breaks its JSON fails as not valid JSON instead.
+    URL-encoded, JSON-escaped (also inside JSON documents kept as strings, up to five levels deep, URL-encoded or
+    not), as base64, and a digits-only value also as a number in another notation. Echoes inside very large strings
+    (over 64 kB, or past the first 1 MB of strings with nested escapes in a response) are only checked in their raw and
+    once-unescaped forms. Not caught: a partial echo (the last four characters, say), a hash or any other
+    transformation. A response whose redaction breaks its JSON fails as not valid JSON instead.
   - A secret row that is damaged in the database is refused like an undecryptable one; a failure that may pass (a
     locked database) is retried as usual instead of being treated as lasting.
   - When an editor who may use `ALLOW_PRIVATE_HOSTS` saves a URL whose host the list names only with other ports, the

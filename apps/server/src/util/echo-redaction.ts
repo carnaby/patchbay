@@ -49,20 +49,49 @@ const percentDecode = (s: string) =>
   );
 
 /**
- * A string with escapes undone round by round. Only for one the package's own round cannot finish: an escaped
- * backslash (a second level of JSON escapes) or an encoded percent sign (percent-encoding repeated); empty otherwise.
+ * Strings longer than this are searched only as they are; the package undoes one level of escapes of them itself.
+ * Request dumps and log lines that nest a document are far smaller, and each deeper form costs another search of the
+ * whole string for every value, which slows with the value's length.
  */
-function deeper(s: string): string[] {
-  if (!s.includes(BACKSLASH + BACKSLASH) && !s.includes('%25')) return [];
+const DEEPER_MAX_LENGTH = 64 * 1024;
+/** Characters of strings searched in deeper forms per response, so many strings just under the limit stay bounded. */
+const DEEPER_BUDGET = 1024 * 1024;
+
+/**
+ * Whether the package's one round cannot finish a string: an escaped backslash (a second level of JSON escapes), an
+ * encoded percent sign (percent-encoding repeated) or an encoded backslash (JSON escapes inside percent-encoding).
+ */
+const nestedEscapes = (s: string) =>
+  s.includes(BACKSLASH + BACKSLASH) || s.includes('%25') || s.includes('%5C') || s.includes('%5c');
+
+/** `s` with `step` applied round by round, until it changes nothing or the rounds run out. */
+function chain(s: string, step: (s: string) => string): string[] {
   const out: string[] = [];
   let current = s;
   for (let round = 0; round < ROUNDS; round += 1) {
-    const next = percentDecode(unescapeJson(current));
+    const next = step(current);
     if (next === current) break;
     out.push(next);
     current = next;
   }
   return out;
+}
+
+/**
+ * The deeper forms of a string worth a probe, along two chains. The package undoes one level of JSON escapes of every
+ * probe, then percent-encoding, never the other way round.
+ * - Escapes and percent-encoding undone together: every form, since a form that was percent-decoded may need only its
+ *   JSON escapes undone next (URL-encoded JSON around a value that holds a percent escape itself), which the probe of
+ *   that form gives and the next form, decoded once more, would spoil.
+ * - JSON escapes alone: every second form is enough, as the package undoes the one in between.
+ */
+function deeperProbes(s: string): string[] {
+  if (!nestedEscapes(s)) return [];
+  const out = new Set<string>(chain(s, (x) => percentDecode(unescapeJson(x))));
+  const unescaped = chain(s, unescapeJson);
+  for (let i = 1; i < unescaped.length; i += 2) out.add(unescaped[i]!);
+  out.delete(s);
+  return [...out];
 }
 
 /**
@@ -198,15 +227,17 @@ export function redactSentEchoes(parsed: unknown, sent: readonly string[]): unkn
   // Every distinct string once, plus the deeper forms of those with nested escapes, in one call of the package.
   const probes: string[] = [];
   const stands: string[] = [];
+  let budget = DEEPER_BUDGET;
   for (const s of strings) {
     probes.push(s);
     stands.push(s);
-    // The package undoes one level of every probe itself, so every second form is enough: the string covers levels 0
-    // and 1, the second form 2 and 3, the fourth 4 and 5. A first or third form that is the last one is covered by the
-    // probe before it.
-    const forms = deeper(s);
-    for (let i = 1; i < forms.length; i += 2) {
-      probes.push(forms[i]!);
+    // Past the limits only as it is: the package undoes one level of it, and its search costs the string's length
+    // times the value's for every form.
+    if (s.length > DEEPER_MAX_LENGTH || s.length > budget) continue;
+    const forms = deeperProbes(s);
+    if (forms.length > 0) budget -= s.length;
+    for (const form of forms) {
+      probes.push(form);
       stands.push(s);
     }
   }
