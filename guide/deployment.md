@@ -179,6 +179,11 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
 Set the result as `SECRETS_KEY`. The startup log says `SECRETS=users: credentials for HTTP sources can be stored`
 when the feature is on.
 
+Secrets are sealed with `@carnaby/vault` (AES-256-GCM, stored as `v2.<iv>.<tag>.<ct>`). **Upgrading from a version
+before this format:** the update removes every stored secret, because they cannot be converted. After it, each user
+creates their secrets again under Settings, Secrets and picks them in the datasets that used them; until then those
+datasets show "Credentials for this source are not available."
+
 **Keep the key out of the data backup.** `DATA_DIR` only ever holds ciphertext; the key turns it back into readable
 credentials. Store `SECRETS_KEY` in a password manager or secret store, not in the same backup set as `data/` (on the
 NAS setup: do not back up `patchbay.env` together with `data/`). **Losing the key** makes every stored value
@@ -187,7 +192,8 @@ unrecoverable, by design: users enter their secrets again, nothing else breaks.
 **Rotation.** Put the new key in `SECRETS_KEY` and the old one in `SECRETS_KEY_PREVIOUS` (comma-separated if
 several), restart once, and check the log for `re-encrypted N secrets with the current SECRETS_KEY`. Then remove
 `SECRETS_KEY_PREVIOUS` and restart again. Rows that no configured key can open are left alone and counted in the log
-(`N secrets cannot be decrypted with the configured keys`); their owners see "could not be decrypted" and can replace
+(`N secrets cannot be decrypted with the configured keys`, with the reason: a key that is not configured, a row
+damaged or changed in the database, or a malformed row); their owners see "could not be decrypted" and can replace
 the value.
 
 **If the key and a copy of the database leak together**, rotation does not help: the old copy and the old key still
@@ -207,14 +213,16 @@ ALLOW_PRIVATE_HOSTS=192.168.1.0/24, homeassistant.lan, *.home.arpa
 PRIVATE_HOSTS_FOR=admins
 ```
 
-Entries are separated by commas or spaces, and case does not matter.
+Entries are separated by commas or spaces, and case does not matter. Without a port an entry opens every port; add
+`:port` to open that one only.
 
-| Entry      | Example                       | Allows                                                                                                                                                                |
-| ---------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Host name  | `homeassistant.lan`           | That name (a trailing dot does not matter), when it resolves into `10/8`, `172.16/12`, `192.168/16`, `100.64/10` or `fc00::/7`                                        |
-| Wildcard   | `*.home.arpa`                 | Every name below `home.arpa` (not `home.arpa` itself), with the same ranges                                                                                           |
-| IP address | `192.168.1.20`, `fd00::20`    | That address, whatever name the URL used                                                                                                                              |
-| CIDR range | `192.168.1.0/24`, `fd00::/64` | Every address in it, whatever name the URL used. At least `/8` (IPv4) or `/7` (IPv6). Shown in the log as the network address (`192.168.1.77/24` is `192.168.1.0/24`) |
+| Entry      | Example                               | Allows                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ---------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Host name  | `homeassistant.lan`                   | That name (a trailing dot does not matter), when it resolves into `10/8`, `172.16/12`, `192.168/16`, `100.64/10` or `fc00::/7`                                                                                                                                                                                                                                                                                                                                                                          |
+| Wildcard   | `*.home.arpa`                         | Every name below `home.arpa` (not `home.arpa` itself), with the same ranges                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| IP address | `192.168.1.20`, `fd00::20`            | That address, whatever name the URL used                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Port       | `media-app:3000`, `192.168.1.20:8080` | Host names and IP addresses only (not wildcards or ranges): that entry on that port only (IPv6: `[fd00::20]:8080`). An IP entry with a port, such as `192.168.1.20:8080`, opens that address only to URLs that use the IP itself (`http://192.168.1.20:8080/`), never through a host name's DNS answer: `http://nas.lan:8080/` needs its own `nas.lan:8080` entry. A dashboard that may use the list cannot save a URL for a name listed only with other ports, `https://` on the default port included |
+| CIDR range | `192.168.1.0/24`, `fd00::/64`         | Every address in it, whatever name the URL used. At least `/8` (IPv4) or `/7` (IPv6). Shown in the log as the network address (`192.168.1.77/24` is `192.168.1.0/24`)                                                                                                                                                                                                                                                                                                                                   |
 
 Write wildcards for private suffixes such as `*.lan`, `*.home.arpa` or `*.internal`, never for a public one like
 `*.com`: any name under the suffix that resolves into your network would be reachable, and anyone can register a
@@ -225,15 +233,15 @@ What holds whatever the list says:
 - The check runs on the address actually connected to, inside the socket's DNS lookup, and again for every redirect
   hop. A name whose DNS answer changes cannot lead anywhere the list does not allow; one disallowed address in an
   answer blocks the request.
-- A name entry never opens loopback (`127.0.0.0/8`, `::1`), link-local (`169.254.0.0/16`, `fe80::/10`) or public
-  addresses over plain http; only an IP or CIDR entry does. `localhost` cannot be listed: list
+- A name entry never reaches loopback (`127.0.0.0/8`, `::1`), link-local (`169.254.0.0/16`, `fe80::/10`), cloud
+  metadata or public addresses over plain http, whatever its DNS answer says; only an IP or CIDR entry does. `localhost` cannot be listed: list
   `127.0.0.1`, and know that this opens every service listening on this machine or container.
 - Cloud metadata addresses (`169.254.169.254`, `169.254.170.2`, `169.254.170.23`, `fd00:ec2::254`, `fd00:ec2::23`,
   `fd20:ce::254`, `100.100.100.200`, `169.254.0.23`) open only through an entry naming exactly that address, never
   through a range (a `/32` or `/128` entry of one is refused). Do not list them.
 - `0.0.0.0`, `::` and multicast never connect. A redirect from `https://` to `http://` is refused.
 - Addresses in unusual notation (`3232235786`, `0x7f.1`, `::ffff:192.168.1.7`) are the same address to the guard.
-  The server does not start with an entry it cannot use, and says what to write: a scheme, a port, a user name, a
+  The server does not start with an entry it cannot use, and says what to write: a scheme, a user name, a path, a port on a wildcard or range, a
   numeric last label in a wildcard (`*.1`), an address in unusual notation, a range broader than the minimum, or an
   IPv6 range that covers `::ffff:0:0` (list IPv4 ranges as IPv4).
 - OAuth client documents and the built-in connectors never use the list.
@@ -274,9 +282,10 @@ Examples (addresses are placeholders for your own):
   request, which Patchbay does not make.
 
 Secrets can be bound to listed hosts over `http://` and on other ports, but only to a host the list names by name or
-address (not one that merely resolves into a range today). Over plain http the value crosses your network
-unencrypted; the dialog says so. The binding is checked against the list when the secret is created, so narrowing the
-list later does not re-check secrets that already exist: delete and recreate them.
+address (not one that merely resolves into a range today). A private address the list does not cover is refused too,
+also over `https://` on the default port, since no request could ever reach it. Over plain http the value crosses your
+network unencrypted; the dialog says so. The binding is checked against the list when the secret is created, so
+narrowing the list later does not re-check secrets that already exist: delete and recreate them.
 
 In Docker:
 

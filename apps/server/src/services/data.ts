@@ -48,7 +48,7 @@ import { approxTableBytes, ByteLru } from '../util/lru.ts';
 import { OutboundLimiter } from '../util/outbound.ts';
 import type { PrivateHosts } from '../util/private-hosts.ts';
 import { currentClient } from '../util/request-context.ts';
-import { type Credential, safeFetchJson, type UpstreamTestSeam } from '../util/safe-fetch.ts';
+import { type Credential, safeFetchJson } from '../util/safe-fetch.ts';
 import { cellsOf, InlineRunner, type PipelineRunner } from './pipeline-pool.ts';
 import { MAX_RESULT_BYTES, tooLargeResult } from './result-wire.ts';
 import { errorResult, ResolveScope, type ScopeOptions } from './scope.ts';
@@ -168,8 +168,8 @@ export interface DataServiceOptions {
   /** Tests only: the admission gates. */
   heavy?: Gate;
   outbound?: OutboundLimiter;
-  /** Tests only, never from the environment. */
-  upstreamTest?: UpstreamTestSeam;
+  /** Tests only, never from the environment: a shorter limit for each HTTP and feed request. */
+  upstreamTimeoutMs?: number;
 }
 
 type CacheEntry =
@@ -267,7 +267,7 @@ export class DataService {
     body?: unknown,
     path?: string,
   ) => PrivateHosts | null;
-  private readonly upstreamTest: UpstreamTestSeam | undefined;
+  private readonly upstreamTimeoutMs: number | undefined;
   private readonly feeds: FeedService;
   private readonly maxSourceCells: number;
   /** Loading a stored upload builds its whole table on this thread: only a couple at a time. */
@@ -290,7 +290,7 @@ export class DataService {
         throw lastingError(403, 'Credentials are turned off on this server.');
       });
     this.urlPolicy = options.urlPolicy ?? (() => null);
-    this.upstreamTest = options.upstreamTest;
+    this.upstreamTimeoutMs = options.upstreamTimeoutMs;
     this.tables = new ByteLru(options.cacheBytes ?? DEFAULT_CACHE_BYTES);
     this.maxSourceCells = options.maxSourceCells ?? DEFAULT_MAX_SOURCE_CELLS;
     this.heavy =
@@ -298,7 +298,7 @@ export class DataService {
     this.outbound = options.outbound ?? new OutboundLimiter();
     this.feeds = new FeedService({
       offline: options.offline ?? false,
-      test: options.upstreamTest,
+      ...(options.upstreamTimeoutMs !== undefined ? { timeoutMs: options.upstreamTimeoutMs } : {}),
       outbound: this.outbound,
     });
   }
@@ -480,7 +480,7 @@ export class DataService {
               ? { method: 'POST' as const, ...(source.body !== undefined ? { body: source.body } : {}) }
               : {}),
             ...(privateHosts ? { privateHosts } : {}),
-            ...(this.upstreamTest ? { test: this.upstreamTest } : {}),
+            ...(this.upstreamTimeoutMs !== undefined ? { timeoutMs: this.upstreamTimeoutMs } : {}),
           }),
         )
         .finally(() => this.requests.delete(requestKey));

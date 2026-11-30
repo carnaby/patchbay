@@ -5,8 +5,23 @@
  * rule here at save time and again on every request hop; the editor uses the same functions to explain problems
  * before anything is saved. Nothing in this module ever sees a secret's value except `secretValueIssue`, which
  * validates a value the user is typing and never repeats it in its messages.
+ *
+ * The rules themselves come from `@carnaby/vault/binding` (no imports, no Node APIs, so it runs in the browser and in
+ * pipeline workers too); this module keeps patchbay's names and turns the package's codes into English sentences.
  */
 
+import {
+  type BindingInputIssue,
+  type HttpBindingMismatch,
+  httpBindingMatches,
+  type ParamIssue,
+  secretParamIssue as packageParamIssue,
+  secretValueIssue as packageValueIssue,
+  parseHttpBindingUrl,
+  SECRET_VALUE_MIN_HTTP,
+  SecretBindingInputError,
+  type ValueIssue,
+} from '@carnaby/vault/binding';
 import { type Parameter, parameterRefs } from './parameters.ts';
 import type { DashboardDoc, Source } from './schema.ts';
 
@@ -18,8 +33,12 @@ export type SecretMode = 'off' | 'admins' | 'users';
 
 export const MAX_SECRETS_PER_SOURCE = 3;
 export const MAX_SECRETS_PER_USER = 20;
-export const SECRET_VALUE_MIN = 8;
-export const SECRET_VALUE_MAX = 4096;
+export const SECRET_VALUE_MIN = SECRET_VALUE_MIN_HTTP;
+/**
+ * Lower than the package's own limit (4096): every response is searched for each value a request sent,
+ * and that search slows with the length of the value. API keys and tokens fit easily.
+ */
+export const SECRET_VALUE_MAX = 2048;
 
 /**
  * Error code of the server's 428 answer: the save would show data fetched with secrets on a public dashboard. The
@@ -73,32 +92,51 @@ export class BindingError extends Error {
  * dialog passes what /api/me says, the server decides.
  */
 export function parseBinding(input: string, options: { privateHosts?: boolean } = {}): SecretBinding {
-  const raw = input.trim();
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    throw new BindingError('Enter a full address, e.g. https://api.example.com/v1/');
-  }
   const local = options.privateHosts === true;
-  if (url.protocol !== 'https:' && !(local && url.protocol === 'http:'))
-    throw new BindingError('Secrets are only sent to https:// addresses');
-  if (url.username || url.password)
-    throw new BindingError('The address must not contain a user name or password');
-  // An empty "?" or "#" leaves search/hash empty, so look at the input as well.
-  if (url.search || url.hash || /[?#]/.test(raw))
-    throw new BindingError('The address must not have a query or fragment');
-  // Without private hosts, data sources may only use the default port (see safe-fetch), so a binding with another
-  // port could never be used.
-  if (url.port && !local) throw new BindingError('Only the default HTTPS port is supported');
-  if (unsafePath(url.pathname)) {
-    throw new BindingError(
-      'The path must not contain encoded slashes, backslashes, percent signs or semicolons, invalid escapes or look-alike dots and slashes',
-    );
+  let binding: SecretBinding;
+  try {
+    // Which host may take plain http:// is the server's decision (it knows the list), so here every host may.
+    binding = parseHttpBindingUrl(input, local ? { allowPlainHttp: () => true } : {});
+  } catch (e) {
+    if (e instanceof SecretBindingInputError) throw new BindingError(bindingMessage(e.code));
+    throw e;
   }
-  const pathPrefix = url.pathname.endsWith('/') ? url.pathname : `${url.pathname}/`;
-  if (pathPrefix.length > 200) throw new BindingError('The path is too long');
-  return { origin: url.origin, pathPrefix };
+  // The package accepts any https port, but without private hosts data sources may only use the default one (see
+  // safe-fetch), so a binding with another port could never be used. `URL.origin` carries only a non-default port.
+  if (!local && new URL(binding.origin).port !== '')
+    throw new BindingError('Only the default HTTPS port is supported');
+  return binding;
+}
+
+/**
+ * The `default` of the exhaustive switches below. Passing the `never` keeps the typecheck failing when a package
+ * release adds a code; at runtime an unknown code is refused, never read as "no issue".
+ */
+function refuseUnknown(_code: never): string {
+  return 'This value cannot be used for a secret.';
+}
+
+const HTTPS_ONLY = 'Secrets are only sent to https:// addresses';
+
+const BINDING_MESSAGES: Record<BindingInputIssue, string> = {
+  url_invalid: 'Enter a full address, e.g. https://api.example.com/v1/',
+  scheme_not_allowed: HTTPS_ONLY,
+  plain_http_not_allowed: HTTPS_ONLY,
+  credentials_in_url: 'The address must not contain a user name or password',
+  query_or_fragment: 'The address must not have a query or fragment',
+  path_unsafe:
+    'The path must not contain encoded slashes, backslashes, percent signs or semicolons, invalid escapes or look-alike dots and slashes',
+  path_too_long: 'The path is too long',
+};
+
+/**
+ * The sentence for a binding code. The table is exhaustive only against the installed package: a later 0.1.x release
+ * can add a code without a new typecheck, which then gets a general refusal instead of an empty message.
+ */
+function bindingMessage(code: BindingInputIssue): string {
+  return Object.hasOwn(BINDING_MESSAGES, code)
+    ? BINDING_MESSAGES[code]
+    : 'This address cannot be used for a secret.';
 }
 
 /** The binding as one string, for messages: "https://api.example.com/v1/". */
@@ -106,66 +144,9 @@ export function bindingLabel(binding: SecretBinding): string {
   return `${binding.origin}${binding.pathPrefix}`;
 }
 
-/** Dots and slashes that some servers fold into "." and "/" (fullwidth, halfwidth, small, division slash, …). */
-const LOOK_ALIKES = /[․⁄∕⧸。﹒﹨．／＼｡]/;
-
-/**
- * Decodes a URL path (as `URL.pathname` serialises it: ASCII with %XX escapes) as strict UTF-8. Returns null for
- * anything a lenient server might decode differently: overlong forms such as %C0%AE (a dot), surrogates, code
- * points above U+10FFFF, stray continuation bytes and raw non-ASCII.
- */
-function decodePathStrict(path: string): string | null {
-  const bytes: number[] = [];
-  for (let i = 0; i < path.length; i++) {
-    const c = path.charCodeAt(i);
-    if (c > 0x7f) return null;
-    if (path[i] === '%') {
-      bytes.push(Number.parseInt(path.slice(i + 1, i + 3), 16));
-      i += 2;
-    } else bytes.push(c);
-  }
-  let out = '';
-  for (let i = 0; i < bytes.length; ) {
-    const b = bytes[i]!;
-    let need: number;
-    let min: number;
-    let cp: number;
-    if (b < 0x80) [need, min, cp] = [0, 0, b];
-    else if (b >= 0xc2 && b <= 0xdf) [need, min, cp] = [1, 0x80, b & 0x1f];
-    else if (b >= 0xe0 && b <= 0xef) [need, min, cp] = [2, 0x800, b & 0x0f];
-    else if (b >= 0xf0 && b <= 0xf4) [need, min, cp] = [3, 0x10000, b & 0x07];
-    else return null;
-    for (let k = 1; k <= need; k++) {
-      const next = bytes[i + k];
-      if (next === undefined || (next & 0xc0) !== 0x80) return null;
-      cp = (cp << 6) | (next & 0x3f);
-    }
-    if (cp < min || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return null;
-    out += String.fromCodePoint(cp);
-    i += need + 1;
-  }
-  return out;
-}
-
-/**
- * Whether a path could mean something else to the server than to us, which matters only under a path prefix. A strict
- * reading: every "%" starts a two-digit escape ("%u002e" is decoded by some servers); no encoded "/", "\", "%"
- * (decoded twice) or ";" ("..%3b"); `..;` segments (a dot segment to many Java servers); valid, shortest-form UTF-8
- * only; no control characters and no look-alike dots or slashes. Ordinary escaped UTF-8 (e.g. "ľ") passes.
- */
-function unsafePath(path: string): boolean {
-  if (/%(?![0-9a-fA-F]{2})/.test(path) || /%(2f|5c|25|3b)/i.test(path)) return true;
-  const decoded = decodePathStrict(path);
-  if (decoded === null) return true;
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is refused
-  if (/[\u0000-\u001f\u007f]/.test(decoded) || LOOK_ALIKES.test(decoded)) return true;
-  return decoded.split('/').some((segment) => {
-    const head = segment.split(';')[0]!;
-    return head === '.' || head === '..';
-  });
-}
-
-export type BindingMismatch = 'origin' | 'path' | 'encoding' | 'param';
+/** Why a URL may not carry a secret: another origin, outside the path prefix, an ambiguous path, or a URL that
+ * already has the query secret's parameter. */
+export type BindingMismatch = HttpBindingMismatch;
 
 /**
  * Whether a request to `url` may carry a secret with this binding. Checked for every request hop, so a redirect
@@ -175,29 +156,17 @@ export function bindingMatches(
   binding: SecretBinding & { placement?: SecretPlacement; paramName?: string | null },
   url: string,
 ): { ok: true } | { ok: false; reason: BindingMismatch } {
-  let u: URL;
-  try {
-    u = new URL(url);
-  } catch {
-    return { ok: false, reason: 'origin' };
-  }
-  // Comparing parsed origins normalises case and IDN; a trailing-dot host differs and therefore fails safe.
-  if (u.origin !== binding.origin || u.username || u.password) return { ok: false, reason: 'origin' };
-  const path = u.pathname;
-  if (binding.pathPrefix !== '/' && unsafePath(path)) {
-    return { ok: false, reason: 'encoding' };
-  }
-  // The exact path the prefix was made from ("/v1/orders" for "/v1/orders/") is the address the user typed.
-  if (!path.startsWith(binding.pathPrefix) && `${path}/` !== binding.pathPrefix) {
-    return { ok: false, reason: 'path' };
-  }
-  if (binding.placement === 'query' && binding.paramName) {
-    // A document must not shadow or duplicate the secret's parameter. Servers differ on case, so ignore it.
-    const name = binding.paramName.toLowerCase();
-    for (const key of u.searchParams.keys())
-      if (key.toLowerCase() === name) return { ok: false, reason: 'param' };
-  }
-  return { ok: true };
+  return httpBindingMatches(
+    {
+      origin: binding.origin,
+      pathPrefix: binding.pathPrefix,
+      // Only a query placement with a name adds a check (the URL must not already carry that parameter), so a
+      // binding given without its placement is compared by origin and path alone, as a header secret is.
+      placement: binding.placement ?? 'header',
+      paramName: binding.paramName ?? null,
+    },
+    url,
+  );
 }
 
 /** A sentence for a mismatch, naming the secret's address (shown to the owner and their agents only). */
@@ -214,60 +183,69 @@ export function bindingMismatchMessage(
       return `Secret "${secret.name}" is only sent to ${where}; paths with encoded slashes, backslashes, percent signs or semicolons, invalid escapes, ";" dot segments or look-alike dots and slashes are refused.`;
     case 'param':
       return `The URL already has a "${secret.paramName}" query parameter, which secret "${secret.name}" adds itself. Remove it from the URL.`;
+    default:
+      return refuseUnknown(reason);
   }
 }
 
-const HEADER_TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$/;
-const QUERY_NAME = /^[A-Za-z0-9_.~-]{1,64}$/;
-const RESERVED_HEADERS = new Set([
-  'host',
-  'connection',
-  'content-length',
-  'content-type',
-  'transfer-encoding',
-  'te',
-  'trailer',
-  'upgrade',
-  'keep-alive',
-  'accept',
-  'user-agent',
-]);
-
-/** Checks the header or query parameter name for a placement; returns a message, or null when valid. */
+/**
+ * Checks the header or query parameter name for a placement; returns a message, or null when valid. The package
+ * reserves the headers the HTTP client or the connection owns (Host, Content-Type, Proxy-*, …), Cookie and Sec-*, and
+ * Authorization, which belongs to the bearer placement; that one gets a sentence pointing there.
+ */
 export function secretParamIssue(
   placement: SecretPlacement,
   paramName: string | null | undefined,
 ): string | null {
-  if (placement === 'bearer') return paramName ? 'A bearer token has no parameter name' : null;
-  if (!paramName) return placement === 'header' ? 'Enter the header name' : 'Enter the query parameter name';
-  if (placement === 'header') {
-    if (!HEADER_TOKEN.test(paramName))
+  const issue: ParamIssue | null = packageParamIssue(placement, paramName);
+  switch (issue) {
+    case null:
+      return null;
+    case 'param_not_allowed':
+      return 'A bearer token has no parameter name';
+    case 'param_missing':
+      return placement === 'header' ? 'Enter the header name' : 'Enter the query parameter name';
+    case 'header_name_invalid':
       return "Header names are 1-64 characters of letters, digits and !#$%&'*+.^_`|~-";
-    const lower = paramName.toLowerCase();
-    if (RESERVED_HEADERS.has(lower) || lower.startsWith('proxy-'))
-      return `The header "${paramName}" cannot carry a secret`;
-    return null;
+    case 'header_reserved':
+      return paramName?.toLowerCase() === 'authorization'
+        ? 'Use the "Authorization: Bearer" placement for the Authorization header'
+        : `The header "${paramName}" cannot carry a secret`;
+    case 'query_name_invalid':
+      return 'Query parameter names are 1-64 characters of A-Z, a-z, 0-9 and _.~-';
+    default:
+      return refuseUnknown(issue);
   }
-  return QUERY_NAME.test(paramName)
-    ? null
-    : 'Query parameter names are 1-64 characters of A-Z, a-z, 0-9 and _.~-';
 }
 
 /**
- * Validates a secret value (already trimmed). Messages never repeat the value. Values sent in a header must be
- * printable ASCII: anything else would either be rejected by the HTTP client or mangled on the way.
+ * Validates a secret value (already trimmed). Messages never repeat the value. Values must be printable ASCII in
+ * every placement: in a header anything else is rejected by the HTTP client or mangled on the way, and in a query
+ * the server's decoding of it is a guess.
  */
 export function secretValueIssue(value: string, placement: SecretPlacement): string | null {
-  if (value.length < SECRET_VALUE_MIN) return `The value must be at least ${SECRET_VALUE_MIN} characters`;
-  if (value.length > SECRET_VALUE_MAX) return `The value must be at most ${SECRET_VALUE_MAX} characters`;
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are exactly what is refused
-  if (/[\u0000-\u001f\u007f]/.test(value))
-    return 'The value must not contain control characters or line breaks';
-  if (placement === 'bearer' && /^bearer\s/i.test(value)) return 'Paste only the token, without "Bearer"';
-  if (placement !== 'query' && !/^[\x20-\x7e]+$/.test(value)) {
-    return 'Values sent in a header must be plain ASCII characters';
+  // Patchbay's tighter limit, where the package checks its own: after emptiness, before everything else.
+  const issue: ValueIssue | null =
+    value.length > SECRET_VALUE_MAX
+      ? 'value_too_long'
+      : packageValueIssue(value, { kind: 'http', placement });
+  switch (issue) {
+    case null:
+      return null;
+    case 'value_empty':
+    case 'value_too_short':
+      return `The value must be at least ${SECRET_VALUE_MIN} characters`;
+    case 'value_too_long':
+      return `The value must be at most ${SECRET_VALUE_MAX} characters`;
+    case 'value_control_chars':
+      return 'The value must not contain control characters or line breaks';
+    case 'value_bearer_prefix':
+      return 'Paste only the token, without "Bearer"';
+    case 'value_not_printable_ascii':
+      return 'Values must be plain ASCII characters';
+    default:
+      return refuseUnknown(issue);
   }
-  return null;
 }
 
 /** How a secret is sent, for lists: "Authorization: Bearer", "Header X-API-Key", "Query parameter api_key". */

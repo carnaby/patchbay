@@ -1,6 +1,4 @@
 import { createServer, type Server } from 'node:http';
-import { connect } from 'node:net';
-import { Agent } from 'undici';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { HttpError } from '../util/errors.ts';
 import { FakeWorker, settle } from '../util/fake-worker.test-helper.ts';
@@ -461,15 +459,16 @@ describe('sampleFeed', () => {
   });
 });
 
-// A local upstream; the test dispatcher routes every request to it, whatever the host in the URL.
+// A local upstream on a loopback address. The service reaches it the way an operator's own network is reached:
+// by the literal address, listed in ALLOW_PRIVATE_HOSTS.
 let server: Server;
-let dispatcher: Agent;
+let base: string;
 const hits: string[] = [];
+const lan = parsePrivateHosts('127.0.0.1')!;
 
 beforeAll(async () => {
   server = createServer((req, res) => {
-    const url = `https://${req.headers.host}${req.url}`;
-    hits.push(url);
+    hits.push(`${base}${req.url}`);
     const send = (type: string, body: string) => {
       res.writeHead(200, { 'content-type': type });
       res.end(body);
@@ -487,9 +486,10 @@ beforeAll(async () => {
       case '/broken.xml':
         return send('application/rss+xml', `<rss><channel><item><description>${'<a'.repeat(50)}`);
       case '/private':
+        // A page may announce any address; this one is a private literal the operator did not list.
         return send(
           'text/html',
-          '<link rel="alternate" type="application/rss+xml" href="https://127.0.0.1/feed.xml">',
+          '<link rel="alternate" type="application/rss+xml" href="http://10.255.255.1/feed.xml">',
         );
       default:
         res.writeHead(404);
@@ -497,18 +497,10 @@ beforeAll(async () => {
     }
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const port = (server.address() as { port: number }).port;
-  dispatcher = new Agent({
-    connect: (_options, callback) => {
-      const socket = connect(port, '127.0.0.1');
-      socket.once('connect', () => callback(null, socket));
-      socket.once('error', (e) => callback(e, null));
-    },
-  });
+  base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 });
 
 afterAll(async () => {
-  await dispatcher.close();
   server.closeAllConnections();
   await new Promise((resolve) => server.close(resolve));
 });
@@ -519,72 +511,72 @@ afterEach(() => {
 });
 
 describe('FeedService', () => {
-  const service = () => new FeedService({ offline: false, test: { dispatcher, timeoutMs: 2000 } });
+  const service = () => new FeedService({ offline: false, timeoutMs: 2000 });
 
   it('finds the feed behind a page, then asks the feed directly', async () => {
     const feeds = service();
-    const feed = await feeds.load('https://site.example/news');
-    expect(feed.feedUrl).toBe('https://site.example/feed.xml');
+    const feed = await feeds.load(`${base}/news`, lan);
+    expect(feed.feedUrl).toBe(`${base}/feed.xml`);
     expect(feed.table.rows).toHaveLength(3);
-    expect(hits).toEqual(['https://site.example/news', 'https://site.example/feed.xml']);
+    expect(hits).toEqual([`${base}/news`, `${base}/feed.xml`]);
   });
 
   it('keeps feeds read with the private hosts apart from the others', async () => {
     const feeds = service();
-    const lan = parsePrivateHosts('site.example')!;
-    await feeds.load('https://site.example/feed.xml');
-    await feeds.load('https://site.example/feed.xml', lan);
-    expect(hits).toHaveLength(2);
-    await expect(feeds.load('http://site.example/feed.xml')).rejects.toThrow(URL_MESSAGES.httpOff);
-    expect((await feeds.load('http://site.example/feed.xml', lan)).table.rows).toHaveLength(3);
+    const url = `${base}/feed.xml`;
+    await expect(feeds.load(url)).rejects.toThrow(URL_MESSAGES.httpOff);
+    expect((await feeds.load(url, lan)).table.rows).toHaveLength(3);
+    expect(hits).toEqual([url]);
+    // The load with the list is cached under its own key and does not answer one without; the refusal is
+    // remembered, and does not block the load with the list either.
+    await expect(feeds.load(url)).rejects.toThrow(URL_MESSAGES.httpOff);
+    expect((await feeds.load(url, lan)).table.rows).toHaveLength(3);
+    expect(hits).toEqual([url]);
   });
 
   it('does not share a concurrent read between the private hosts and none', async () => {
     const feeds = service();
-    const lan = parsePrivateHosts('site.example')!;
-    await Promise.all([
-      feeds.load('https://site.example/feed.xml'),
-      feeds.load('https://site.example/feed.xml', lan),
-    ]);
-    expect(hits).toHaveLength(2);
+    const url = `${base}/feed.xml`;
+    const [without, withList] = await Promise.allSettled([feeds.load(url), feeds.load(url, lan)]);
+    expect(without).toMatchObject({ status: 'rejected', reason: { message: URL_MESSAGES.httpOff } });
+    expect(withList.status).toBe('fulfilled');
+    expect(hits).toEqual([url]);
   });
 
   it('asks each address at most every five minutes, honouring a longer ttl', async () => {
     const feeds = service();
+    const url = `${base}/feed.xml`;
     let now = Date.UTC(2026, 9, 30, 12);
     vi.spyOn(Date, 'now').mockImplementation(() => now);
-    await feeds.load('https://site.example/feed.xml');
-    await Promise.all([
-      feeds.load('https://site.example/feed.xml'),
-      feeds.load('https://site.example/feed.xml'),
-    ]);
+    await feeds.load(url, lan);
+    await Promise.all([feeds.load(url, lan), feeds.load(url, lan)]);
     expect(hits).toHaveLength(1);
     // The feed says <ttl>30</ttl>: longer than the five-minute floor, so it is honoured.
     now += FEED_MIN_TTL_MS + 1;
-    await feeds.load('https://site.example/feed.xml');
+    await feeds.load(url, lan);
     expect(hits).toHaveLength(1);
     now += 30 * 60_000;
-    await feeds.load('https://site.example/feed.xml');
+    await feeds.load(url, lan);
     expect(hits).toHaveLength(2);
   });
 
   it('explains when a page announces no feed', async () => {
-    await expect(service().load('https://site.example/plain-page')).rejects.toThrow('No feed found');
+    await expect(service().load(`${base}/plain-page`, lan)).rejects.toThrow('No feed found');
   });
 
   it('remembers a failure for a few minutes instead of fetching and parsing again', async () => {
     const feeds = service();
     let now = Date.UTC(2026, 9, 30, 12);
     vi.spyOn(Date, 'now').mockImplementation(() => now);
-    for (const url of ['https://site.example/broken.xml', 'https://site.example/plain-page']) {
+    for (const url of [`${base}/broken.xml`, `${base}/plain-page`]) {
       const message = url.endsWith('.xml') ? 'did not return an RSS' : 'No feed found';
-      await expect(feeds.load(url)).rejects.toThrow(message);
-      await expect(Promise.all([feeds.load(url), feeds.load(url)])).rejects.toThrow(message);
+      await expect(feeds.load(url, lan)).rejects.toThrow(message);
+      await expect(Promise.all([feeds.load(url, lan), feeds.load(url, lan)])).rejects.toThrow(message);
       now += FEED_FAILURE_TTL_MS - 1;
-      await expect(feeds.load(url)).rejects.toThrow(message);
+      await expect(feeds.load(url, lan)).rejects.toThrow(message);
       expect(hits).toEqual([url]);
       now += 2;
-      await expect(feeds.load(url)).rejects.toThrow(message);
+      await expect(feeds.load(url, lan)).rejects.toThrow(message);
       expect(hits).toEqual([url, url]);
       hits.length = 0;
     }
@@ -592,39 +584,39 @@ describe('FeedService', () => {
 
   it('keeps the SSRF guard on the page and on the discovered feed', async () => {
     // The address as written needs an edit; one the page announces is the page's choice, which may change.
-    await expect(service().load('https://127.0.0.1/feed.xml')).rejects.toMatchObject({
-      message: expect.stringMatching(/private|local|not allowed/i),
+    await expect(service().load('http://10.255.255.1/feed.xml', lan)).rejects.toMatchObject({
+      message: URL_MESSAGES.notListed('10.255.255.1'),
       lasting: true,
     });
     const feeds = service();
     for (let i = 0; i < 2; i++) {
-      await expect(feeds.load('https://site.example/private')).rejects.toMatchObject({
-        message: expect.stringMatching(/private|local|not allowed/i),
+      await expect(feeds.load(`${base}/private`, lan)).rejects.toMatchObject({
+        message: URL_MESSAGES.notListed('10.255.255.1'),
         lasting: false,
       });
     }
-    expect(hits).toEqual(['https://site.example/private']);
+    expect(hits).toEqual([`${base}/private`]);
   });
 
   it("goes through the outbound limiter, and does not remember the limiter's refusal as a failure", async () => {
     const feeds = new FeedService({
       offline: false,
-      test: { dispatcher, timeoutMs: 2000 },
+      timeoutMs: 2000,
       outbound: new OutboundLimiter({ perHostPerMinute: 2 }),
     });
     // Discovery takes two requests to the host: the page and its feed. That is the host's budget.
-    await feeds.load('https://site.example/news');
-    await expect(feeds.load('https://site.example/plain-page')).rejects.toMatchObject({ status: 429 });
-    expect(hits).toEqual(['https://site.example/news', 'https://site.example/feed.xml']);
+    await feeds.load(`${base}/news`, lan);
+    await expect(feeds.load(`${base}/plain-page`, lan)).rejects.toMatchObject({ status: 429 });
+    expect(hits).toEqual([`${base}/news`, `${base}/feed.xml`]);
     let now = Date.now();
     vi.spyOn(Date, 'now').mockImplementation(() => now);
     now += 60_000;
-    await expect(feeds.load('https://site.example/plain-page')).rejects.toThrow('No feed found');
+    await expect(feeds.load(`${base}/plain-page`, lan)).rejects.toThrow('No feed found');
     expect(hits).toHaveLength(3);
   });
 
   it('serves the sample offline without any request', async () => {
-    const feed = await new FeedService({ offline: true }).load('https://site.example/news');
+    const feed = await new FeedService({ offline: true }).load(`${base}/news`);
     expect(feed.table.rows).toHaveLength(10);
     expect(hits).toHaveLength(0);
   });

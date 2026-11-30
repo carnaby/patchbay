@@ -5,7 +5,7 @@ import { type Context, Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { createMiddleware } from 'hono/factory';
 import { secureHeaders } from 'hono/secure-headers';
-import { Secrets } from './auth/secrets.ts';
+import { Secrets, unreadableSummary } from './auth/secrets.ts';
 import { SCOPES, Tokens } from './auth/tokens.ts';
 import { Users } from './auth/users.ts';
 import type { Config } from './config.ts';
@@ -44,7 +44,6 @@ import { memoryGuard } from './util/memory-pressure.ts';
 import { OutboundLimiter } from './util/outbound.ts';
 import { RateLimiter } from './util/rate-limit.ts';
 import { runAsClient } from './util/request-context.ts';
-import type { UpstreamTestSeam } from './util/safe-fetch.ts';
 
 export const ROBOTS_TXT = [
   'User-agent: *',
@@ -60,8 +59,8 @@ export const ROBOTS_TXT = [
 
 /** Test seams that cannot be set from the environment. */
 export interface DepsOverrides {
-  /** Routes HTTP data sources to a local test server; see `UpstreamTestSeam`. */
-  upstreamTest?: UpstreamTestSeam;
+  /** A shorter limit for every request to an HTTP or feed source, so a test of a slow upstream stays fast. */
+  upstreamTimeoutMs?: number;
 }
 
 export async function createDeps(config: Config, overrides: DepsOverrides = {}): Promise<Deps> {
@@ -88,8 +87,10 @@ export async function createDeps(config: Config, overrides: DepsOverrides = {}):
   const rotated = secrets.rotate();
   if (rotated.resealed)
     console.log(`[patchbay] re-encrypted ${rotated.resealed} secrets with the current SECRETS_KEY`);
-  if (rotated.undecryptable) {
-    console.warn(`[patchbay] ${rotated.undecryptable} secrets cannot be decrypted with the configured keys`);
+  if (rotated.unreadable.length) {
+    console.warn(
+      `[patchbay] ${rotated.unreadable.length} secrets cannot be decrypted with the configured keys (${unreadableSummary(rotated.unreadable)})`,
+    );
   }
   // DataService is built before DashboardService, which decides about credentials, so the resolver is bound late.
   let dashboards: DashboardService | undefined;
@@ -101,7 +102,7 @@ export async function createDeps(config: Config, overrides: DepsOverrides = {}):
     offline: config.offline,
     cacheBytes: config.dataCacheBytes,
     maxSourceCells: config.uploadMaxCells,
-    ...(overrides.upstreamTest ? { upstreamTest: overrides.upstreamTest } : {}),
+    ...(overrides.upstreamTimeoutMs !== undefined ? { upstreamTimeoutMs: overrides.upstreamTimeoutMs } : {}),
   });
   const hub = new LiveHub(data, async (id) => {
     const meta = await store.readMeta(id);

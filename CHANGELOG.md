@@ -6,6 +6,42 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
 
 ## [Unreleased]
 
+### Changed
+
+- **Stored secrets are removed by this update: they now use a new encryption format. After upgrading, create each
+  secret again in Secrets and pick it in the datasets that used it; until then those datasets show _Credentials for
+  this source are not available._**
+- Fetching URLs for http and feed sources and sealing secrets now use the shared `@carnaby/safe-fetch` and
+  `@carnaby/vault` packages. Behaviour that follows from it:
+  - The request timeout covers the whole request including redirects (10 s by default).
+  - A secret can no longer be sent as the `Authorization`, `Cookie`, `Set-Cookie` or `Sec-*` header (use the Bearer
+    placement for `Authorization`), and values must be plain ASCII and at most 2048 characters (was 4096): every
+    response is searched for the values its request sent, and that search slows with their length.
+  - `ALLOW_PRIVATE_HOSTS` accepts `host:port` and `ip:port` entries (that port only). A name entry never reaches
+    link-local or cloud metadata addresses. A dashboard that may use the list cannot save a URL for a name listed
+    only with other ports, `https://` on the default port included.
+  - Secret values an API echoes back in a JSON response are replaced by `[REDACTED]`: as sent, in any letter case,
+    URL-encoded, JSON-escaped (also inside JSON documents kept as strings, up to five levels deep, URL-encoded or
+    not), as base64, and a digits-only value also as a number in another notation. Echoes inside very large strings
+    (over 64 kB, or past the first 1 MB of strings with nested escapes in a response) are checked up to four levels of
+    JSON escapes and four rounds of percent-encoding at each, not deeper. Not caught: a partial echo (the last four characters, say), a hash or any other
+    transformation. A response whose redaction breaks its JSON fails as not valid JSON instead.
+  - A secret row that is damaged in the database is refused like an undecryptable one; a failure that may pass (a
+    locked database) is retried as usual instead of being treated as lasting.
+  - When an editor who may use `ALLOW_PRIVATE_HOSTS` saves a URL whose host the list names only with other ports, the
+    refusal names those ports. Errors when data loads never quote the list, since viewers of a public dashboard read
+    them.
+  - A secret whose stored value is damaged can be repaired by replacing its value.
+  - Transport failures say `Request failed` or `Request failed: could not connect`.
+  - An address an API redirects to that is refused or cannot be reached always gets the same answer ("The API
+    redirected to an address this server does not fetch from"), so a redirect cannot be used to probe
+    `ALLOW_PRIVATE_HOSTS`.
+  - A secret cannot be bound to a private address the server could never reach (one `ALLOW_PRIVATE_HOSTS` does not
+    cover, or any private address on a server without the list).
+  - After a key change, the startup log says why secrets cannot be decrypted (a key that is not configured, a row
+    damaged or changed in the database, or a malformed row).
+- Node.js 24 or newer (`engines`, Docker image, CI).
+
 ### Fixed
 
 - `render_snapshot` with a `widgetId` draws the widget at its size on the dashboard instead of always 640×360, so a

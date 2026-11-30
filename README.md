@@ -133,7 +133,7 @@ dashboards only; add `-e GOOGLE_CLIENT_ID=… -e GOOGLE_CLIENT_SECRET=…` (redi
 `http://localhost:8787/auth/google/callback`) to sign in and connect agents. For a public server with HTTPS, see
 [Deployment](#deployment).
 
-**From source** (for development): Node.js 22.18+ (24 recommended) and pnpm 10 (`corepack enable`). Works on Linux,
+**From source** (for development): Node.js 24+ and pnpm 10 (`corepack enable`). Works on Linux,
 macOS and Windows; there are no native add-ons to compile (SQLite is Node's built-in `node:sqlite`).
 
 ```bash

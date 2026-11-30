@@ -4,11 +4,18 @@
  * who may see or change what.
  */
 import {
+  type HttpSecretBinding,
+  isSecretError,
+  type SecretRow as VaultSecretRow,
+  vaultHttpCredential,
+} from '@carnaby/vault';
+import {
   type Actor,
   applyOps,
   BindError,
   BindingError,
   bindDataset,
+  bindingLabel,
   bindingMatches,
   bindingMismatchMessage,
   CONFIRM_PUBLIC_SECRETS,
@@ -55,7 +62,7 @@ import {
   type VersionInfo,
   type Visibility,
 } from '@patchbay/core';
-import type { Secrets } from '../auth/secrets.ts';
+import type { Secrets, SecretUse } from '../auth/secrets.ts';
 import type { UserRow, Users } from '../auth/users.ts';
 import { unknownConnectorMessage } from '../connectors/registry.ts';
 import { now } from '../db.ts';
@@ -68,9 +75,14 @@ import { newDashboardId, newId, randomToken, safeEqual, sha256 } from '../util/c
 import { badRequest, forbidden, HttpError, lastingError, notFound, unauthorized } from '../util/errors.ts';
 import { Gate } from '../util/gate.ts';
 import { heavyWork } from '../util/heavy.ts';
-import type { NetworkAccess, PrivateHosts, PrivateHostsFor } from '../util/private-hosts.ts';
+import {
+  type NetworkAccess,
+  type PrivateHosts,
+  type PrivateHostsFor,
+  urlPort,
+} from '../util/private-hosts.ts';
 import { currentClient } from '../util/request-context.ts';
-import { type Credential, checkUrl, URL_MESSAGES } from '../util/safe-fetch.ts';
+import { type Credential, checkUrl, URL_MESSAGES, unknownSecretError } from '../util/safe-fetch.ts';
 import type { DashboardTarget } from './data.ts';
 import { PipelineError } from './pipeline-pool.ts';
 import { buildTemplate } from './templates.ts';
@@ -423,6 +435,7 @@ export class DashboardService {
   private readonly userStorageBytes: number;
   /** Secret ids whose decryption failure was already logged; once per secret per process is enough. */
   private readonly undecryptableLogged = new Set<string>();
+  private readonly failureLogged = new Set<string>();
   private readonly uploads: UploadParser;
   private readonly uploadMaxCells: number;
   private readonly uploadMaxCellsAnonymous: number;
@@ -653,7 +666,7 @@ export class DashboardService {
   private needsPrivateHosts(url: string): boolean {
     const parsed = parsedUrl(url);
     if (!this.privateHosts || !parsed) return false;
-    if (needsList(url) || this.privateHosts.listsHost(parsed.hostname)) return true;
+    if (needsList(url) || this.privateHosts.listsHost(parsed.hostname, urlPort(parsed))) return true;
     try {
       checkUrl(url, null);
       return false;
@@ -696,7 +709,7 @@ export class DashboardService {
     ownerId: string | null,
     before: DashboardDoc,
     after: DashboardDoc,
-    options: { restore?: boolean } = {},
+    options: { restore?: boolean; editorSeesList?: boolean } = {},
   ) {
     const previous = new Map(before.datasets.map((d) => [d.id, JSON.stringify(d.source)]));
     const changed = after.datasets.flatMap((d) =>
@@ -730,27 +743,40 @@ export class DashboardService {
       changed.some((s) => !this.isTrustedSource(s.request))
     )
       throw badRequest(URL_SOURCES_SIGNED_IN);
-    if (!options.restore) for (const s of changed) this.checkPrivateHosts(ownerId, s.id, s.request.url);
+    if (!options.restore)
+      for (const s of changed)
+        this.checkPrivateHosts(ownerId, s.id, s.request.url, options.editorSeesList === true);
   }
 
   /**
-   * http:// and other ports are saved only where they can load: an early, readable answer for the editor and agents.
-   * The fetch (safe-fetch) is the boundary and its `checkUrl` the rule, so this only spares a dataset that can never
-   * load. A host name not in the list passes, because it may resolve into a listed range: the fetch decides.
+   * http://, other ports and the hosts the list names are saved only where they can load: an early, readable answer
+   * for the editor and agents, in the fetch's own words. The fetch (safe-fetch) is the boundary and its `checkUrl` the
+   * rule, so this only spares a dataset that can never load. A host name not in the list passes, because it may
+   * resolve into a listed range: the fetch decides.
    */
-  private checkPrivateHosts(ownerId: string | null, datasetId: string, url: string) {
-    if (!needsList(url)) return;
+  private checkPrivateHosts(ownerId: string | null, datasetId: string, url: string, editorSeesList: boolean) {
+    const hosts = this.privateHostsFor(ownerId);
+    // A name the list gives only other ports (`media-app:3000`) can never load on the default https port either.
+    const listed = hosts !== null && this.listMentions(hosts, url);
+    if (!needsList(url) && !listed) return;
     // Without a list only http:// is refused here, as the schema did before; another port is left to the fetch.
     if (!this.privateHosts && parsedUrl(url)?.protocol !== 'http:') return;
-    const hosts = this.privateHostsFor(ownerId);
     if (this.privateHosts && !hosts)
       throw badRequest(`Dataset "${datasetId}": ${this.privateHostsRefusal()}`);
     try {
-      checkUrl(url, hosts);
+      // The ports a name is listed with only for an editor who may use the list; others get the general refusal.
+      checkUrl(url, hosts, { forEditor: editorSeesList });
     } catch (e) {
       if (e instanceof HttpError) throw badRequest(`Dataset "${datasetId}": ${e.message}`);
       throw e;
     }
+  }
+
+  /** Whether the list names the URL's host, on any port, or the URL needs the list at all. */
+  private listMentions(hosts: PrivateHosts, url: string): boolean {
+    const parsed = parsedUrl(url);
+    if (!parsed) return false;
+    return this.needsPrivateHosts(url) || hosts.namePorts(parsed.hostname) !== null;
   }
 
   private publicMeta(m: StoredMeta, title: string): DashboardMeta {
@@ -912,7 +938,10 @@ export class DashboardService {
   ) {
     // Nothing before a new dashboard: every dataset counts as added.
     const previous = before ?? emptyDashboard(after.title);
-    this.checkUrlSources(target.ownerId, previous, after, { restore: options.restore === true });
+    this.checkUrlSources(target.ownerId, previous, after, {
+      restore: options.restore === true,
+      editorSeesList: this.privateHostsFor(p.user?.id ?? null) !== null,
+    });
     this.checkSecretRefs(target, previous, after, p, options);
     // Null, not the empty document: a new dashboard pays for all of its bytes and cannot be an old one kept loading.
     this.checkSize(target.ownerId, before, after);
@@ -1654,10 +1683,21 @@ export class DashboardService {
     }
     // A binding is permanent, so it must name a host the list names itself, not one that resolves into it today.
     const origin = new URL(binding.origin);
-    if ((origin.protocol === 'http:' || origin.port !== '') && !hosts?.listsHost(origin.hostname))
+    if (
+      (origin.protocol === 'http:' || origin.port !== '') &&
+      !hosts?.listsHost(origin.hostname, urlPort(origin))
+    )
       throw badRequest(
         `Secrets go over http:// or to another port only for hosts listed in ALLOW_PRIVATE_HOSTS by name or address; ${origin.hostname} is not.`,
       );
+    // The fetch's own checks on the address before connecting: a private address the list does not cover could never
+    // be reached. A name is left to the fetch, which decides by its DNS answer.
+    try {
+      checkUrl(binding.origin, hosts, { forEditor: true });
+    } catch (e) {
+      if (e instanceof HttpError) throw badRequest(e.message);
+      throw e;
+    }
     const paramName = input.paramName?.trim() || null;
     const paramIssue = secretParamIssue(input.placement, paramName);
     if (paramIssue) throw badRequest(paramIssue);
@@ -1677,6 +1717,7 @@ export class DashboardService {
     const user = this.secretsWriter(p);
     const info = this.secrets.info(user.id, id);
     if (!info) throw notFound('Secret not found');
+    this.secrets.assertIntact(user.id, id);
     const value = rawValue.trim();
     const issue = secretValueIssue(value, info.placement);
     if (issue) throw badRequest(issue);
@@ -1697,10 +1738,11 @@ export class DashboardService {
   }
 
   /**
-   * The decrypted credentials of a dataset, resolved against the dashboard's owner: never against the viewer, the
-   * editor or the agent asking. Throws an HttpError with a generic message, and a dataset whose secrets cannot all
-   * be resolved is never fetched without them. Every refusal is lasting: the owner or the operator must change a
-   * secret or a setting first.
+   * The credentials of a dataset, resolved against the dashboard's owner: never against the viewer, the editor or
+   * the agent asking. Throws an HttpError with a generic message, and a dataset whose secrets cannot all be resolved
+   * is never fetched without them. Every refusal is lasting: the owner or the operator must change a secret or a
+   * setting first. No value is returned: each provider asks the vault on every hop, which decrypts only for a hop
+   * inside the binding.
    */
   async credentialsFor(target: DashboardTarget, dataset: Dataset): Promise<Credential[]> {
     const ids = sourceSecretIds(dataset.source);
@@ -1708,30 +1750,101 @@ export class DashboardService {
     const ownerId = target.ownerId;
     if (ownerId === null) throw lastingError(403, CREDENTIAL_ERRORS.unavailable);
     if (!this.mayUseSecrets(ownerId)) throw lastingError(403, CREDENTIAL_ERRORS.off);
-    const unsealed = ids.map((id) => this.secrets.unseal(ownerId, id));
-    const found = unsealed.filter((u) => u !== null);
-    if (found.length !== ids.length) throw lastingError(403, CREDENTIAL_ERRORS.unavailable);
+    const store = this.secrets.storeFor(ownerId);
     const url = dataset.source.url;
-    if (found.some((u) => !bindingMatches(u.info, url).ok)) throw lastingError(403, CREDENTIAL_ERRORS.bound);
-    for (const u of found) {
-      if (u.value !== null) continue;
-      if (!this.undecryptableLogged.has(u.info.id)) {
-        this.undecryptableLogged.add(u.info.id);
-        console.warn(`[patchbay] secret ${u.info.id} cannot be decrypted with the configured SECRETS_KEY`);
-      }
-      throw lastingError(403, CREDENTIAL_ERRORS.undecryptable);
+    // Reading the rows and matching their bindings can fail like opening them (a database error, a row of the wrong
+    // type): the same refusal, never the error's own text.
+    let found: VaultSecretRow[];
+    let bindings: HttpSecretBinding[];
+    let matched: boolean;
+    try {
+      found = (await Promise.all(ids.map((id) => store.get(id)))).filter((r) => r !== null);
+      // The store only holds http bindings; anything else could never be sent here either.
+      bindings = found.map((r) => r.binding).filter((b) => b.kind === 'http');
+      matched = bindings.length === found.length && bindings.every((b) => bindingMatches(b, url).ok);
+    } catch (e) {
+      throw this.secretFailure(ids.join(', '), e);
     }
-    if (placementConflict(found.map((u) => u.info))) throw lastingError(403, CREDENTIAL_ERRORS.conflict);
-    for (const u of found) this.secrets.markUsed(u.info);
-    return found.map((u) => ({
-      id: u.info.id,
-      revision: u.revision,
-      origin: u.info.origin,
-      pathPrefix: u.info.pathPrefix,
-      placement: u.info.placement,
-      paramName: u.info.paramName,
-      value: u.value!,
-    }));
+    if (found.length !== ids.length) throw lastingError(403, CREDENTIAL_ERRORS.unavailable);
+    if (!matched) throw lastingError(403, CREDENTIAL_ERRORS.bound);
+    const resolver = this.secrets.resolverFor(ownerId);
+    const use: SecretUse = { dashboardId: target.id, datasetId: dataset.id };
+    // Opened once up front, so a damaged ciphertext or a changed row is refused before any request; the value is
+    // dropped at once (it is resolved again per hop). No redactor: `url` is the address as written, no hop has run.
+    for (const row of found) {
+      try {
+        await resolver.resolveForHttp(row.ref, url, use, {});
+      } catch (e) {
+        throw this.credentialRefusal(row.ref, e);
+      }
+    }
+    // Only whether two collide matters here (the message is generic), so the id stands in for the name.
+    if (placementConflict(bindings.map((b, i) => ({ ...b, name: found[i]!.id }))))
+      throw lastingError(403, CREDENTIAL_ERRORS.conflict);
+    return found.map((row, i) => {
+      const provider = vaultHttpCredential({ resolver, ref: row.ref, use });
+      return {
+        id: row.id,
+        revision: row.revision,
+        label: bindingLabel(bindings[i]!),
+        // A row that stopped opening between the check and a hop gets the same once-per-secret warning; any other
+        // failure the same generic refusal as before the request (safe-fetch passes a provider's error on as it is).
+        provider: async (url, hop) => {
+          try {
+            return await provider(url, hop);
+          } catch (e) {
+            if (!isSecretError(e)) throw this.secretFailure(row.ref, e);
+            if (e.code === 'SECRET_UNREADABLE') this.warnUndecryptable(row.ref);
+            throw e;
+          }
+        },
+      };
+    });
+  }
+
+  /** The lasting refusal for a secret the up-front check could not use. */
+  private credentialRefusal(id: string, e: unknown): HttpError {
+    if (!isSecretError(e)) return this.secretFailure(id, e);
+    switch (e.code) {
+      case 'SECRET_UNREADABLE':
+        this.warnUndecryptable(id);
+        return lastingError(403, CREDENTIAL_ERRORS.undecryptable);
+      case 'SECRET_NOT_FOUND':
+        // Deleted since the read above.
+        return lastingError(403, CREDENTIAL_ERRORS.unavailable);
+      case 'SECRET_BINDING_MISMATCH':
+        return lastingError(403, CREDENTIAL_ERRORS.bound);
+      case 'SECRETS_DISABLED':
+        return lastingError(403, CREDENTIAL_ERRORS.off);
+      default:
+        // A code a later vault version adds: still never sent without its credential.
+        return unknownSecretError(e);
+    }
+  }
+
+  /**
+   * A secret that failed for a reason that is not a vault refusal (a row of the wrong type, a database error): never
+   * sent, never quoted. The error's text can describe the row, so the log names only the secret and the error's class.
+   */
+  private secretFailure(id: string, e: unknown): HttpError {
+    const code = e instanceof Error && 'code' in e && typeof e.code === 'string' ? ` ${e.code}` : '';
+    const kind = `${e instanceof Error ? e.name : typeof e}${code}`;
+    if (!this.failureLogged.has(`${id} ${kind}`)) {
+      this.failureLogged.add(`${id} ${kind}`);
+      console.warn(`[patchbay] secret ${id} cannot be used: ${kind}`);
+    }
+    // A value of the wrong type (a damaged row, a bug) fails the same way on every try; anything else (a locked
+    // database, I/O) may pass on the next one, so it is retried as usual.
+    return e instanceof TypeError
+      ? lastingError(403, CREDENTIAL_ERRORS.unavailable)
+      : new HttpError(502, CREDENTIAL_ERRORS.unavailable);
+  }
+
+  /** Once per secret per process: a dashboard refreshing every second must not flood the log. */
+  private warnUndecryptable(id: string) {
+    if (this.undecryptableLogged.has(id)) return;
+    this.undecryptableLogged.add(id);
+    console.warn(`[patchbay] secret ${id} cannot be decrypted with the configured SECRETS_KEY`);
   }
 
   /**
