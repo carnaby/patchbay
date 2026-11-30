@@ -742,15 +742,18 @@ export class DashboardService {
   }
 
   /**
-   * http:// and other ports are saved only where they can load: an early, readable answer for the editor and agents.
-   * The fetch (safe-fetch) is the boundary and its `checkUrl` the rule, so this only spares a dataset that can never
-   * load. A host name not in the list passes, because it may resolve into a listed range: the fetch decides.
+   * http://, other ports and the hosts the list names are saved only where they can load: an early, readable answer
+   * for the editor and agents, in the fetch's own words. The fetch (safe-fetch) is the boundary and its `checkUrl` the
+   * rule, so this only spares a dataset that can never load. A host name not in the list passes, because it may
+   * resolve into a listed range: the fetch decides.
    */
   private checkPrivateHosts(ownerId: string | null, datasetId: string, url: string) {
-    if (!needsList(url)) return;
+    const hosts = this.privateHostsFor(ownerId);
+    // A name the list gives only other ports (`media-app:3000`) can never load on the default https port either.
+    const listed = hosts !== null && this.listMentions(hosts, url);
+    if (!needsList(url) && !listed) return;
     // Without a list only http:// is refused here, as the schema did before; another port is left to the fetch.
     if (!this.privateHosts && parsedUrl(url)?.protocol !== 'http:') return;
-    const hosts = this.privateHostsFor(ownerId);
     if (this.privateHosts && !hosts)
       throw badRequest(`Dataset "${datasetId}": ${this.privateHostsRefusal()}`);
     try {
@@ -759,6 +762,13 @@ export class DashboardService {
       if (e instanceof HttpError) throw badRequest(`Dataset "${datasetId}": ${e.message}`);
       throw e;
     }
+  }
+
+  /** Whether the list names the URL's host, on any port, or the URL needs the list at all. */
+  private listMentions(hosts: PrivateHosts, url: string): boolean {
+    const parsed = parsedUrl(url);
+    if (!parsed) return false;
+    return this.needsPrivateHosts(url) || hosts.namePorts(parsed.hostname) !== null;
   }
 
   private publicMeta(m: StoredMeta, title: string): DashboardMeta {
