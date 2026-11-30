@@ -20,8 +20,21 @@ import {
 } from '@carnaby/vault';
 import { createCanary, type FakeServer, fakeResolver, startFakeServer } from '@carnaby/vault/testing';
 import { CREDENTIAL_ERRORS } from '@patchbay/core';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { HttpError } from './errors.ts';
+
+// A secret error code a later vault release could add: the installed `isSecretError` must accept it, as that
+// release's own would.
+const NEWER_SECRET_CODE = 'SECRET_FROM_A_NEWER_RELEASE';
+vi.mock('@carnaby/vault', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@carnaby/vault')>();
+  return {
+    ...actual,
+    isSecretError: (e: unknown) =>
+      actual.isSecretError(e) || (e instanceof Error && 'code' in e && e.code === NEWER_SECRET_CODE),
+  };
+});
+
 import { parsePrivateHosts } from './private-hosts.ts';
 import {
   type Credential,
@@ -268,6 +281,33 @@ describe('toHttpError', () => {
       message: CREDENTIAL_ERRORS.off,
       lasting: true,
     });
+  });
+
+  it('a reason or code from a newer package release still gets a sentence', () => {
+    // Exhaustive by type only against the installed version; a ^0.1.x update can add one without a typecheck.
+    const reason = 'a_reason_from_a_newer_release' as never;
+    expect(
+      toHttpError(new SafeFetchError('invalid_url', 'x', { hop: 0, phase: 'url', reason }), ctx),
+    ).toMatchObject({ status: 400, message: 'Invalid URL', lasting: true });
+    expect(
+      toHttpError(new SafeFetchError('redirect_rejected', 'x', { hop: 1, phase: 'url', reason }), ctx),
+    ).toMatchObject({ status: 502, message: URL_MESSAGES.badRedirect, lasting: false });
+    expect(toHttpError(fail('a_code_from_a_newer_release' as never), ctx)).toMatchObject({
+      status: 502,
+      message: 'Request failed',
+      lasting: false,
+    });
+  });
+
+  it('a secret error code from a newer vault release: never sent without its credential, lasting', () => {
+    const e = Object.assign(new Error('a vault message'), { code: NEWER_SECRET_CODE, ref: 'sec_1' });
+    for (const hop of [0, 1]) {
+      expect(toHttpError(e, { ...ctx, hop }), String(hop)).toMatchObject({
+        status: 403,
+        message: CREDENTIAL_ERRORS.unavailable,
+        lasting: true,
+      });
+    }
   });
 
   it('anything else: the request failed, without its text', () => {

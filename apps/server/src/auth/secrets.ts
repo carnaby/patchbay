@@ -115,17 +115,20 @@ export function aadFor(row: VaultSecretRow): string {
 const UNREADABLE_REASONS: Record<RekeyUnreadableReason, string> = {
   unknown_key: 'sealed with a key that is not configured',
   not_openable: 'damaged or changed in the database',
-  bad_row: 'with a binding the database should not hold',
+  bad_row: 'malformed in the database',
 };
 
 /** The rows the startup rotation left alone, counted by reason; empty when there are none. Never names a row. */
 export function unreadableSummary(
   unreadable: readonly { id: string; reason: RekeyUnreadableReason }[],
 ): string {
-  return REKEY_UNREADABLE_REASONS.flatMap((reason) => {
+  const known = REKEY_UNREADABLE_REASONS.flatMap((reason) => {
     const n = unreadable.filter((r) => r.reason === reason).length;
     return n === 0 ? [] : [`${n} ${UNREADABLE_REASONS[reason]}`];
-  }).join(', ');
+  });
+  // A reason a later vault release adds (no typecheck between a ^0.1.x update and the start) is still counted.
+  const other = unreadable.filter((r) => !REKEY_UNREADABLE_REASONS.includes(r.reason)).length;
+  return (other === 0 ? known : [...known, `${other} for another reason`]).join(', ');
 }
 
 export class Secrets {

@@ -391,10 +391,17 @@ describe('Secrets storage', () => {
         { id: 'sec_d', reason: 'bad_row' },
       ]),
     ).toBe(
-      '2 sealed with a key that is not configured, 1 damaged or changed in the database, 1 with a binding the database should not hold',
+      '2 sealed with a key that is not configured, 1 damaged or changed in the database, 1 malformed in the database',
     );
     // Never the ids: the count is what the operator acts on, the owners see their own secrets.
     expect(unreadableSummary([{ id: 'sec_secret_id', reason: 'bad_row' }])).not.toContain('sec_');
+    // A reason a later vault release adds is still counted.
+    expect(
+      unreadableSummary([
+        { id: 'sec_a', reason: 'unknown_key' },
+        { id: 'sec_b', reason: 'a_reason_from_a_newer_release' as never },
+      ]),
+    ).toBe('1 sealed with a key that is not configured, 1 for another reason');
   });
 
   it('lists and deletes without a key, but cannot seal', async () => {

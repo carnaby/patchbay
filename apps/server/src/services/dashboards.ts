@@ -77,7 +77,7 @@ import {
   urlPort,
 } from '../util/private-hosts.ts';
 import { currentClient } from '../util/request-context.ts';
-import { type Credential, checkUrl, URL_MESSAGES } from '../util/safe-fetch.ts';
+import { type Credential, checkUrl, URL_MESSAGES, unknownSecretError } from '../util/safe-fetch.ts';
 import type { DashboardTarget } from './data.ts';
 import { PipelineError } from './pipeline-pool.ts';
 import { buildTemplate } from './templates.ts';
@@ -1783,9 +1783,10 @@ export class DashboardService {
         return lastingError(403, CREDENTIAL_ERRORS.bound);
       case 'SECRETS_DISABLED':
         return lastingError(403, CREDENTIAL_ERRORS.off);
+      default:
+        // A code a later vault version adds: still never sent without its credential.
+        return unknownSecretError(e);
     }
-    // A code a later vault version adds: still never sent without its credential.
-    return lastingError(403, CREDENTIAL_ERRORS.unavailable);
   }
 
   /** Once per secret per process: a dashboard refreshing every second must not flood the log. */

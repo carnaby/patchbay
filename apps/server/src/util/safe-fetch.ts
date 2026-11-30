@@ -59,6 +59,14 @@ const REASON_MESSAGES: Record<SafeFetchErrorReason, string> = {
   method: URL_MESSAGES.postRedirect,
 };
 
+/**
+ * The text of a reason. The table is exhaustive only against the installed package: a later 0.1.x release can add a
+ * reason without a new typecheck, which then gets the code's general sentence.
+ */
+function reasonText(reason: SafeFetchErrorReason | undefined, fallback: string): string {
+  return reason !== undefined && Object.hasOwn(REASON_MESSAGES, reason) ? REASON_MESSAGES[reason] : fallback;
+}
+
 const sizeLabel = (bytes: number) =>
   bytes >= 1024 * 1024 ? `${bytes / 1024 / 1024} MB` : `${Math.round(bytes / 1024)} KB`;
 
@@ -89,6 +97,14 @@ export interface FailureContext {
   credentials: readonly Credential[];
 }
 
+/**
+ * A secret error code this version does not know: the typecheck fails when the vault adds one, and at runtime the
+ * dataset is still never fetched without its credential (lasting). `DashboardService.credentialRefusal` uses it too.
+ */
+export function unknownSecretError(_error: never): HttpError {
+  return lastingError(403, CREDENTIAL_ERRORS.unavailable);
+}
+
 /** The `default` of the switch below: the typecheck fails when the package adds a code, the runtime stays generic. */
 function unknownCode(_code: never): HttpError {
   return new HttpError(502, 'Request failed');
@@ -108,7 +124,7 @@ export function toHttpError(e: unknown, ctx: FailureContext): HttpError {
     const notListed = URL_MESSAGES.notListed(e.host ?? '');
     switch (e.code) {
       case 'invalid_url':
-        return refuse(REASON_MESSAGES[e.reason ?? 'malformed']);
+        return refuse(reasonText(e.reason, REASON_MESSAGES.malformed));
       case 'plain_http_not_allowed':
         return refuse(ctx.privateHosts ? notListed : URL_MESSAGES.httpOff);
       case 'port_not_allowed':
@@ -116,7 +132,7 @@ export function toHttpError(e: unknown, ctx: FailureContext): HttpError {
       case 'blocked_address':
         return refuse(ctx.privateHosts ? notListed : URL_MESSAGES.privateOff);
       case 'redirect_rejected':
-        return new HttpError(502, REASON_MESSAGES[e.reason ?? 'bad_location']);
+        return new HttpError(502, reasonText(e.reason, URL_MESSAGES.badRedirect));
       case 'too_many_redirects':
         return new HttpError(502, 'Too many redirects');
       case 'too_large':
@@ -153,6 +169,8 @@ export function toHttpError(e: unknown, ctx: FailureContext): HttpError {
         return lastingError(403, CREDENTIAL_ERRORS.unavailable);
       case 'SECRETS_DISABLED':
         return lastingError(403, CREDENTIAL_ERRORS.off);
+      default:
+        return unknownSecretError(e);
     }
   }
   return new HttpError(502, 'Request failed');
