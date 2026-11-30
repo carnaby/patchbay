@@ -78,7 +78,7 @@ const SPELLINGS: Record<string, (value: string) => string> = {
   nested2Std: (v) => JSON.stringify({ inner: JSON.stringify({ token: v }) }),
   nested2Unicode: (v) => JSON.stringify({ inner: `{"token":"${unicode(v)}"}` }),
   nested3Std: (v) => JSON.stringify({ i: JSON.stringify({ inner: JSON.stringify({ token: v }) }) }),
-  // The value as it is, under a content type the package reads as text, not JSON: its text redaction applies.
+  // The value as it is, under an upper-case content type: the package reads the body as JSON whatever the type.
   upperTypeRaw: (v) => v,
   // A whole body whose only number is a digits-only value in exponent notation.
   exponent: (v) => `{"items":[{"echo":${Number(v).toExponential()}}]}`,

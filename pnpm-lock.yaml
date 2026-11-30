@@ -29,11 +29,11 @@ importers:
   apps/server:
     dependencies:
       '@carnaby/safe-fetch':
-        specifier: ^0.1.0
-        version: 0.1.0
+        specifier: ^0.1.1
+        version: 0.1.1
       '@carnaby/vault':
-        specifier: ^0.1.0
-        version: 0.1.0
+        specifier: ^0.1.1
+        version: 0.1.1
       '@hono/node-server':
         specifier: ^2.1.11
         version: 2.1.11(hono@4.13.23)
@@ -145,8 +145,8 @@ importers:
   packages/core:
     dependencies:
       '@carnaby/vault':
-        specifier: ^0.1.0
-        version: 0.1.0
+        specifier: ^0.1.1
+        version: 0.1.1
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -218,12 +218,12 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@carnaby/safe-fetch@0.1.0':
-    resolution: {integrity: sha512-PjYxApbl6b5jKPPD2TtTHXnugaGLAZUnalTpn25nGs+ZQWX0WV/T48VBR/Dj4Vmw6oOm6H2UdukTnhZcZTtM4w==}
+  '@carnaby/safe-fetch@0.1.1':
+    resolution: {integrity: sha512-vfMVJvSIZhu2yNogiklJivkdBoyZgRsqMPN3hGk7wdGlV8ESGM9YFPZ6OysZqIKwROUoUrwD+IgxxWOhpBIAZA==}
     engines: {node: '>=24'}
 
-  '@carnaby/vault@0.1.0':
-    resolution: {integrity: sha512-1pd8YoXfvWNLDf8Z4BHjAxFGL63x9qcF/S4ZeY5AGtugeppznfeTyLhVyaJqZiRSw+RUls7OY6aqzm4Zq+Cqvg==}
+  '@carnaby/vault@0.1.1':
+    resolution: {integrity: sha512-/iROtCogC4WEHOtOYSC0pNlNfyaxZoSWPcONzHv5ZxfZBliYIureiyruZJeIezFNz3S6x+Un0lTZcpgMjtB+1A==}
     engines: {node: '>=24'}
 
   '@emnapi/core@2.0.0-beta.2':
@@ -1545,13 +1545,13 @@ snapshots:
   '@biomejs/cli-win32-x64@2.6.9':
     optional: true
 
-  '@carnaby/safe-fetch@0.1.0':
+  '@carnaby/safe-fetch@0.1.1':
     dependencies:
       undici: 8.12.4
 
-  '@carnaby/vault@0.1.0':
+  '@carnaby/vault@0.1.1':
     dependencies:
-      '@carnaby/safe-fetch': 0.1.0
+      '@carnaby/safe-fetch': 0.1.1
 
   '@emnapi/core@2.0.0-beta.2':
     dependencies:

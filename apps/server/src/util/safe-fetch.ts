@@ -379,11 +379,10 @@ function parseJson(text: string, maxValues = Number.POSITIVE_INFINITY): unknown 
 
 /**
  * Fetches JSON from an untrusted, user-supplied URL with SSRF protection, optionally with credentials. The package
- * redacts echoes of a credential that its check of the raw body finds; the parsed values are searched again with the
- * values this request sent (`redactSentEchoes`), for spellings that check misses: escaped JSON held in a string, at
- * any level, and a digits-only value as a number in another notation. Under a content type the package does not read
- * as JSON, a raw-body hit is redacted as text instead; where that breaks the JSON the request fails ("not valid
- * JSON"), it never shows the value.
+ * redacts echoes of a credential in the raw body, keeping a JSON body valid JSON whatever its content type; the parsed
+ * values are searched again with the values this request sent (`redactSentEchoes`), for spellings that pass misses:
+ * deeper encodings and a digits-only value as a number in another notation. Where a redaction breaks the JSON the
+ * request fails ("not valid JSON"), it never shows the value.
  */
 export async function safeFetchJson(raw: string, options: SafeFetchOptions = {}): Promise<unknown> {
   const method = options.method ?? 'GET';

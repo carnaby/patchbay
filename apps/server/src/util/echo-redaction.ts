@@ -1,11 +1,11 @@
 /**
  * Echoes of the credentials one request sent, found in its parsed JSON body.
  *
- * @carnaby/safe-fetch redacts a body only when its check of the raw text spells a value, and undoes one level of JSON
- * escapes and four of percent-encoding when it looks. Patchbay parses every 2xx body as JSON, so it looks again here,
- * over the parsed values: escapes are undone level by level (a request dump kept as a string inside another one), a
- * digits-only value past 2^53 is matched in the number JSON.parse rounded it to, and one written in exponent notation
- * inside a string is matched by its digits. The spelling rules for strings stay the package's (`redactEchoJson`).
+ * @carnaby/safe-fetch redacts the raw body, undoing up to four levels of JSON escapes and, at each, four rounds of
+ * percent-encoding. Patchbay parses every 2xx body as JSON and looks again here, over the parsed values, for what that
+ * pass does not reach: percent-encoding repeated more often or mixed with escapes (the deeper forms below), a
+ * digits-only value past 2^53 matched in the number JSON.parse rounded it to, and one written in exponent notation
+ * inside a string, matched by its digits. The spelling rules for strings stay the package's (`redactEchoJson`).
  *
  * Detect first: the parsed value is only read, and copied only when something matched, so a credentialed response
  * that echoes nothing (the common case) costs one read-only pass and no second tree.
@@ -13,7 +13,7 @@
 import { redactEchoJson } from '@carnaby/safe-fetch';
 
 const REDACTED = '[REDACTED]';
-/** Levels of escapes undone beyond the one the package undoes itself, like its percent decoding. */
+/** Rounds of each deeper chain, like the package's own decoding. */
 const ROUNDS = 4;
 /** Significant digits from which a value no longer survives a double unrounded (2^53 has 16). */
 const ROUNDED_FROM = 16;
@@ -49,7 +49,7 @@ const percentDecode = (s: string) =>
   );
 
 /**
- * Strings longer than this are searched only as they are; the package undoes one level of escapes of them itself.
+ * Strings longer than this are searched only as the package decodes them, without the deeper forms.
  * Request dumps and log lines that nest a document are far smaller, and each deeper form costs another search of the
  * whole string for every value, which slows with the value's length.
  */
@@ -239,8 +239,8 @@ export function redactSentEchoes(parsed: unknown, sent: readonly string[]): unkn
   for (const s of strings) {
     probes.push(s);
     stands.push(s);
-    // Past the limits only as it is: the package undoes one level of it, and its search costs the string's length
-    // times the value's for every form.
+    // Past the limits only as the package decodes it: its search costs the string's length times the value's for
+    // every form.
     if (s.length > DEEPER_MAX_LENGTH || s.length > budget) continue;
     const forms = deeperProbes(s);
     if (forms.length > 0) budget -= s.length;

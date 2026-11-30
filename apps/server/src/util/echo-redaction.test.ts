@@ -90,14 +90,20 @@ describe('redactSentEchoes', () => {
     expect(redactSentEchoes(parsed, [value])).toBe(parsed);
   });
 
-  it('searches strings over 64 kB only as they are and once unescaped (the documented limit)', () => {
+  // Six rounds of percent-encoding: deeper than the package decodes by itself, so only this module's forms find it.
+  const deepEncoded = (value: string) => {
+    let s = value;
+    for (let i = 0; i < 6; i += 1) s = encodeURIComponent(s);
+    return s;
+  };
+
+  it('searches strings over 64 kB only as they are and as the package decodes them (the documented limit)', () => {
     const value = 'sk"live\\ab/c d=Zz09';
-    const nested2 = JSON.stringify({ inner: JSON.stringify({ token: value }) });
     const pad = (n: number) => 'x'.repeat(n);
     // Under the limit every level is undone.
-    expect(redactSentEchoes({ s: `${pad(60_000)}${nested2}` }, [value])).toEqual({ s: R });
+    expect(redactSentEchoes({ s: `${pad(60_000)} ${deepEncoded(value)}` }, [value])).toEqual({ s: R });
     // Over it the deeper forms are skipped; the value as it is, or one level down, is still found.
-    const big = `${pad(70_000)}${nested2}`;
+    const big = `${pad(70_000)} ${deepEncoded(value)}`;
     expect(redactSentEchoes({ s: big }, [value])).toEqual({ s: big });
     expect((redactSentEchoes({ s: `${pad(70_000)} ${value}` }, [value]) as { s: string }).s).toContain(R);
     expect(redactSentEchoes({ s: `${pad(70_000)} ${JSON.stringify(value)}` }, [value])).not.toEqual({
@@ -107,9 +113,8 @@ describe('redactSentEchoes', () => {
 
   it('spends the deeper search on at most about 1 MB of strings per response', () => {
     const value = 'sk"live\\ab/c d=Zz09';
-    const nested2 = JSON.stringify({ inner: JSON.stringify({ token: value }) });
-    // Twenty strings of 60 kB with nested escapes: the first 1 MB of them is searched deeply, the rest as they are.
-    const strings = Array.from({ length: 20 }, (_, i) => `${i}${'x'.repeat(60_000)}${nested2}`);
+    // Twenty strings of 60 kB, deeply encoded: the first 1 MB of them is searched deeply, the rest as they are.
+    const strings = Array.from({ length: 20 }, (_, i) => `${i}${'x'.repeat(60_000)} ${deepEncoded(value)}`);
     const out = redactSentEchoes({ strings }, [value]) as { strings: string[] };
     const searched = out.strings.filter((s) => s === R).length;
     expect(searched).toBe(Math.floor((1024 * 1024) / strings[0]!.length));

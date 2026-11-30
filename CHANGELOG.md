@@ -23,8 +23,8 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
   - Secret values an API echoes back in a JSON response are replaced by `[REDACTED]`: as sent, in any letter case,
     URL-encoded, JSON-escaped (also inside JSON documents kept as strings, up to five levels deep, URL-encoded or
     not), as base64, and a digits-only value also as a number in another notation. Echoes inside very large strings
-    (over 64 kB, or past the first 1 MB of strings with nested escapes in a response) are only checked in their raw and
-    once-unescaped forms. Not caught: a partial echo (the last four characters, say), a hash or any other
+    (over 64 kB, or past the first 1 MB of strings with nested escapes in a response) are checked up to four levels of
+    JSON escapes and four rounds of percent-encoding at each, not deeper. Not caught: a partial echo (the last four characters, say), a hash or any other
     transformation. A response whose redaction breaks its JSON fails as not valid JSON instead.
   - A secret row that is damaged in the database is refused like an undecryptable one; a failure that may pass (a
     locked database) is retried as usual instead of being treated as lasting.
