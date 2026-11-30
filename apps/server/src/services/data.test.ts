@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { parsePrivateHosts } from '@carnaby/safe-fetch';
 import {
   CACHED_DATA_WARNING,
   type Dataset,
@@ -14,7 +15,6 @@ import { FolderStore } from '../store/folder-store.ts';
 import { HttpError, lastingError } from '../util/errors.ts';
 import { BusyError, Gate } from '../util/gate.ts';
 import { OutboundLimiter } from '../util/outbound.ts';
-import { parsePrivateHosts } from '../util/private-hosts.ts';
 import { URL_MESSAGES } from '../util/safe-fetch.ts';
 
 const fetchMock = vi.hoisted(() => vi.fn<(url: string, options?: unknown) => Promise<unknown>>());

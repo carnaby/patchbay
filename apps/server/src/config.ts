@@ -1,9 +1,9 @@
 import { join } from 'node:path';
+import { parsePrivateHosts } from '@carnaby/safe-fetch';
 import { keyringFromEnv } from '@carnaby/vault';
 import type { SecretMode } from '@patchbay/core';
 import { z } from 'zod';
 import { SECRETS_KEY_ID_LABEL } from './auth/secrets.ts';
-import { parsePrivateHosts } from './util/private-hosts.ts';
 
 const bool = z
   .enum(['1', '0', 'true', 'false', 'yes', 'no', ''])
@@ -90,7 +90,7 @@ const EnvSchema = z.object({
    * Hosts on the operator's own network that http and feed sources may reach, also over http:// and on any port, or
    * only the port an entry names: comma-separated names (homeassistant.lan, *.lan, media-app:3000), IP addresses
    * (192.168.1.20, 192.168.1.20:8080) and CIDR ranges. Empty: none, as on a public instance. Parsed (and refused when
-   * unusable) by @carnaby/safe-fetch through util/private-hosts.ts.
+   * unusable) by @carnaby/safe-fetch.
    */
   ALLOW_PRIVATE_HOSTS: z.string().default(''),
   /** Whose dashboards may use ALLOW_PRIVATE_HOSTS, by owner: admins (default), signed-in or everyone. */

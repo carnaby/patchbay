@@ -253,9 +253,9 @@ tables, the owner and the row cap), so a burst of viewers costs one run of the c
   the other items in the chart and map options, so the browser and the snapshot renderer draw the same thing. A select
   may take its choices from a column of a dataset that uses no filter: the server reads them through a scope before it
   checks a value, and refuses every value but All when they cannot be read.
-- **Private hosts.** `ALLOW_PRIVATE_HOSTS` is parsed once by `@carnaby/safe-fetch` (through `util/private-hosts.ts`, which keeps
-  patchbay's policy and startup notice) into a policy object. An entry may name a port (`media-app:3000`). There is no
-  global: `DashboardService.assertMayFetchUrl` returns it for a dashboard whose owner `PRIVATE_HOSTS_FOR` names, and
+- **Private hosts.** `ALLOW_PRIVATE_HOSTS` is parsed once by `@carnaby/safe-fetch` into a policy object
+  (`util/private-hosts.ts` keeps patchbay's policy and startup notice). An entry may name a port (`media-app:3000`).
+  There is no global: `DashboardService.assertMayFetchUrl` returns it for a dashboard whose owner `PRIVATE_HOSTS_FOR` names, and
   `DataService` passes it to `safeFetchJson` and, through `FeedService`, to `safeFetchText`. safe-fetch classifies each
   hop (public; https on 443 with the list: public or listed; plain http or another port: listed only) and checks every
   resolved address inside the socket's lookup, as for public addresses. Responses fetched with the list are cached

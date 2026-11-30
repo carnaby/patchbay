@@ -3,10 +3,10 @@
  * Names resolve through `fakeResolver` (never real DNS), and nothing connects beyond 127.0.0.1: a DNS answer the list
  * does not allow is refused inside the lookup, before any connection.
  */
+import { parsePrivateHosts } from '@carnaby/safe-fetch';
 import { type FakeServer, fakeResolver, startFakeServer } from '@carnaby/vault/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { HttpError } from './errors.ts';
-import { parsePrivateHosts } from './private-hosts.ts';
 import { checkUrl, safeFetchJson, safeFetchText, URL_MESSAGES } from './safe-fetch.ts';
 
 const hosts = parsePrivateHosts('homeassistant.lan, 192.168.1.0/24')!;

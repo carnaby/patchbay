@@ -6,6 +6,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isPrivateAddress } from '@carnaby/safe-fetch';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp, createDeps } from './app.ts';
 import { loadConfig } from './config.ts';
@@ -14,7 +15,7 @@ import { safeReturnTo } from './routes/auth.ts';
 import { CIMD_MAX_BYTES, CIMD_MAX_VALUES, CIMD_TIMEOUT_MS, describeRedirect } from './routes/oauth.ts';
 import { HttpError } from './util/errors.ts';
 import { RateLimiter } from './util/rate-limit.ts';
-import { isPrivateAddress, safeFetchJson } from './util/safe-fetch.ts';
+import { safeFetchJson } from './util/safe-fetch.ts';
 
 // The real implementation unless a test says otherwise, so the options callers pass can be checked.
 vi.mock('./util/safe-fetch.ts', async (importOriginal) => {

@@ -1,11 +1,6 @@
+import { canonicalIp, PrivateHostsError, parsePrivateHosts } from '@carnaby/safe-fetch';
 import { describe, expect, it } from 'vitest';
-import {
-  canonicalIp,
-  PrivateHostsError,
-  parsePrivateHosts,
-  privateHostsNotice,
-  urlPort,
-} from './private-hosts.ts';
+import { privateHostsNotice, urlPort } from './private-hosts.ts';
 
 const env = { envName: 'ALLOW_PRIVATE_HOSTS' };
 const parse = (raw: string) => parsePrivateHosts(raw, env)!;

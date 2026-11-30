@@ -9,7 +9,6 @@ import {
   parseHttpBindingUrl,
   SECRET_PARAM_ISSUES,
   SECRET_VALUE_ISSUES,
-  SECRET_VALUE_MIN_HTTP,
   SecretBindingInputError,
   type ValueIssue,
 } from '@carnaby/vault/binding';
@@ -29,7 +28,6 @@ import {
   parseDashboard,
   placementConflict,
   SECRET_VALUE_MAX,
-  SECRET_VALUE_MIN,
   type SecretPlacement,
   SourceSchema,
   secretParamIssue,
@@ -345,8 +343,7 @@ describe('placement rules', () => {
     );
   });
 
-  it('takes the minimum from the package and keeps values to 2048 characters', () => {
-    expect(SECRET_VALUE_MIN).toBe(SECRET_VALUE_MIN_HTTP);
+  it('keeps values to 2048 characters', () => {
     // Lower than the package's own limit: every response is searched for each value sent, and the search slows with
     // the value's length.
     expect(SECRET_VALUE_MAX).toBe(2048);

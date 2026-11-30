@@ -6,6 +6,7 @@
  */
 import {
   type CredentialProvider,
+  parsePrivateHosts,
   SAFE_FETCH_ERROR_CODES,
   SAFE_FETCH_ERROR_REASONS,
   SafeFetchError,
@@ -35,7 +36,6 @@ vi.mock('@carnaby/vault', async (importOriginal) => {
   };
 });
 
-import { parsePrivateHosts } from './private-hosts.ts';
 import {
   type Credential,
   checkUrl,

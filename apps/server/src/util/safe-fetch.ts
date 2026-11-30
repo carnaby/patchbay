@@ -13,6 +13,7 @@ import {
   type CredentialProvider,
   type DnsResolver,
   type HopContext,
+  type PrivateHosts,
   checkUrl as packageCheckUrl,
   SafeFetchError,
   type SafeFetchErrorCode,
@@ -24,10 +25,7 @@ import { CREDENTIAL_ERRORS } from '@patchbay/core';
 import { redactSentEchoes } from './echo-redaction.ts';
 import { HttpError, lastingError } from './errors.ts';
 import { jsonShapeProblem, MAX_JSON_DEPTH } from './json-shape.ts';
-import type { PrivateHosts } from './private-hosts.ts';
 import { USER_AGENT } from './version.ts';
-
-export { isPrivateAddress } from '@carnaby/safe-fetch';
 
 const MAX_BYTES = 5 * 1024 * 1024;
 const TIMEOUT_MS = 10_000;

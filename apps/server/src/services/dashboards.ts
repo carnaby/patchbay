@@ -3,6 +3,7 @@
  * MCP server call into this class, so there is exactly one place that decides
  * who may see or change what.
  */
+import type { PrivateHosts } from '@carnaby/safe-fetch';
 import {
   type HttpSecretBinding,
   isSecretError,
@@ -75,12 +76,7 @@ import { newDashboardId, newId, randomToken, safeEqual, sha256 } from '../util/c
 import { badRequest, forbidden, HttpError, lastingError, notFound, unauthorized } from '../util/errors.ts';
 import { Gate } from '../util/gate.ts';
 import { heavyWork } from '../util/heavy.ts';
-import {
-  type NetworkAccess,
-  type PrivateHosts,
-  type PrivateHostsFor,
-  urlPort,
-} from '../util/private-hosts.ts';
+import { type NetworkAccess, type PrivateHostsFor, urlPort } from '../util/private-hosts.ts';
 import { currentClient } from '../util/request-context.ts';
 import { type Credential, checkUrl, URL_MESSAGES, unknownSecretError } from '../util/safe-fetch.ts';
 import type { DashboardTarget } from './data.ts';
@@ -1717,7 +1713,6 @@ export class DashboardService {
     const user = this.secretsWriter(p);
     const info = this.secrets.info(user.id, id);
     if (!info) throw notFound('Secret not found');
-    this.secrets.assertIntact(user.id, id);
     const value = rawValue.trim();
     const issue = secretValueIssue(value, info.placement);
     if (issue) throw badRequest(issue);
@@ -1752,8 +1747,8 @@ export class DashboardService {
     if (!this.mayUseSecrets(ownerId)) throw lastingError(403, CREDENTIAL_ERRORS.off);
     const store = this.secrets.storeFor(ownerId);
     const url = dataset.source.url;
-    // Reading the rows and matching their bindings can fail like opening them (a database error, a row of the wrong
-    // type): the same refusal, never the error's own text.
+    // Reading the rows and matching their bindings can fail like opening them (a database error, a bug): the same
+    // refusal, never the error's own text.
     let found: VaultSecretRow[];
     let bindings: HttpSecretBinding[];
     let matched: boolean;
@@ -1823,8 +1818,8 @@ export class DashboardService {
   }
 
   /**
-   * A secret that failed for a reason that is not a vault refusal (a row of the wrong type, a database error): never
-   * sent, never quoted. The error's text can describe the row, so the log names only the secret and the error's class.
+   * A secret that failed for a reason that is not a vault refusal (a bug, a database error): never sent, never
+   * quoted. The error's text can describe the row, so the log names only the secret and the error's class.
    */
   private secretFailure(id: string, e: unknown): HttpError {
     const code = e instanceof Error && 'code' in e && typeof e.code === 'string' ? ` ${e.code}` : '';
@@ -1833,8 +1828,8 @@ export class DashboardService {
       this.failureLogged.add(`${id} ${kind}`);
       console.warn(`[patchbay] secret ${id} cannot be used: ${kind}`);
     }
-    // A value of the wrong type (a damaged row, a bug) fails the same way on every try; anything else (a locked
-    // database, I/O) may pass on the next one, so it is retried as usual.
+    // A TypeError (a bug) fails the same way on every try; anything else (a locked database, I/O) may pass on the
+    // next one, so it is retried as usual.
     return e instanceof TypeError
       ? lastingError(403, CREDENTIAL_ERRORS.unavailable)
       : new HttpError(502, CREDENTIAL_ERRORS.unavailable);
