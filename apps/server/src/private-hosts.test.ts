@@ -605,12 +605,13 @@ describe('a self-hosted instance with ALLOW_PRIVATE_HOSTS=127.0.0.1', () => {
 });
 
 describe('ALLOW_PRIVATE_HOSTS with port entries', () => {
-  // nas.lan is listed on 80 (the http default), 443 (the https default) and 3000; media.lan on 3000 only. The
-  // default-port entries need the URL's port spelled out (`urlPort`), as `new URL` drops a default one.
+  // nas.lan is listed on 80 (the http default), 443 (the https default) and 3000; media.lan on 3000 only; the private
+  // address 10.8.1.1 on 8080 only. The default-port entries need the URL's port spelled out (`urlPort`), as `new URL`
+  // drops a default one.
   let ports: Instance;
   beforeAll(async () => {
     ports = await instance({
-      ALLOW_PRIVATE_HOSTS: `nas.lan:80, nas.lan:443, nas.lan:3000, media.lan:3000, 127.0.0.1:${port}`,
+      ALLOW_PRIVATE_HOSTS: `nas.lan:80, nas.lan:443, nas.lan:3000, media.lan:3000, 10.8.1.1:8080, 127.0.0.1:${port}`,
       SECRETS: 'admins',
       SECRETS_KEY: Buffer.alloc(32, 7).toString('base64'),
     });
@@ -628,15 +629,17 @@ describe('ALLOW_PRIVATE_HOSTS with port entries', () => {
       const res = await ports.addDataset(admin, home(url), true);
       expect(res.status, `${url} ${JSON.stringify(res.json)}`).toBe(200);
     }
-    for (const [url, host] of [
-      [`http://127.0.0.1:${port + 1}/api/states`, '127.0.0.1'],
-      ['http://nas.lan:3001/api', 'nas.lan'],
+    for (const [url, host, listed] of [
+      [`http://127.0.0.1:${port + 1}/api/states`, '127.0.0.1', [port]],
+      ['http://nas.lan:3001/api', 'nas.lan', [80, 443, 3000]],
       // https:// on the default port of a name listed only with another port: it could never load.
-      ['https://media.lan/api', 'media.lan'],
+      ['https://media.lan/api', 'media.lan', [3000]],
+      // The same for a private address listed only with another port.
+      ['https://10.8.1.1/api', '10.8.1.1', [8080]],
     ] as const) {
       const res = await ports.addDataset(admin, home(url), true);
       expect(res.status, url).toBe(400);
-      expect(res.json.error, url).toBe(`Dataset "home": ${URL_MESSAGES.notListed(host)}`);
+      expect(res.json.error, url).toBe(`Dataset "home": ${URL_MESSAGES.otherPorts(host, listed)}`);
     }
   });
 
@@ -645,7 +648,7 @@ describe('ALLOW_PRIVATE_HOSTS with port entries', () => {
     const saved = await ports.addDataset(admin, home('https://media.lan/api'), true);
     const fetched = await ports.preview(admin, home('https://media.lan/api'));
     expect(fetched.status, JSON.stringify(fetched.json)).toBe(200);
-    expect(fetched.json.result.error).toBe(URL_MESSAGES.notListed('media.lan'));
+    expect(fetched.json.result.error).toBe(URL_MESSAGES.otherPorts('media.lan', [3000]));
     expect(saved.json.error).toBe(`Dataset "home": ${fetched.json.result.error}`);
   });
 
@@ -671,7 +674,7 @@ describe('ALLOW_PRIVATE_HOSTS with port entries', () => {
     }
     const https = await create('https://media.lan/');
     expect(https.status).toBe(400);
-    expect(https.json.error).toBe(URL_MESSAGES.notListed('media.lan'));
+    expect(https.json.error).toBe(URL_MESSAGES.otherPorts('media.lan', [3000]));
   });
 
   it('keeps a read-only token from previewing a listed host, also on its default port', async () => {

@@ -805,10 +805,11 @@ describe('checkUrl', () => {
       ['http://127.0.0.1/', '127.0.0.1'],
       ['http://[::1]:9091/', '::1'],
     ] as const) {
-      expect(() => checkUrl(url, hosts), url).toThrow(URL_MESSAGES.notListed(host));
+      // Listed, but only with another port: the refusal says so, at save and at fetch alike.
+      expect(() => checkUrl(url, hosts), url).toThrow(URL_MESSAGES.otherPorts(host, [9090]));
       await expect(safeFetchJson(url, { privateHosts: hosts }), url).rejects.toMatchObject({
         status: 400,
-        message: URL_MESSAGES.notListed(host),
+        message: URL_MESSAGES.otherPorts(host, [9090]),
         lasting: true,
       });
     }

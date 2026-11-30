@@ -38,6 +38,8 @@ export const URL_MESSAGES = {
   portOff:
     'Only the default HTTPS port is allowed. Other ports work only on a self-hosted Patchbay, for hosts its operator lists in ALLOW_PRIVATE_HOSTS.',
   privateOff: 'URLs pointing to private or local networks are not allowed',
+  otherPorts: (host: string, ports: readonly number[]) =>
+    `${host} is listed in this server's ALLOW_PRIVATE_HOSTS only for port${ports.length > 1 ? 's' : ''} ${ports.join(', ')}, so an address on another port cannot be used.`,
   notListed: (host: string) =>
     `${host} is not covered by this server's ALLOW_PRIVATE_HOSTS. Private addresses, plain http:// and ports other than 443 work only for the hosts listed there.`,
   postRedirect:
@@ -82,6 +84,7 @@ export function checkUrl(raw: string, privateHosts: PrivateHosts | null = null):
   if (!checked.ok)
     throw toHttpError(checked.error, {
       privateHosts: privateHosts !== null,
+      list: privateHosts,
       maxBytes: MAX_BYTES,
       hop: 0,
       credentials: [],
@@ -89,10 +92,27 @@ export function checkUrl(raw: string, privateHosts: PrivateHosts | null = null):
   return new URL(raw);
 }
 
+/**
+ * The ports a list names a host with, when it names that host only with ports (`media-app:3000`); null when it names
+ * it on every port or not at all. Read from the canonical entries, as the list has no other way to say it.
+ */
+function portsOnly(list: PrivateHosts, host: string): number[] | null {
+  const wanted = host.toLowerCase().replace(/^\[|\]$/g, '');
+  const ports: number[] = [];
+  for (const entry of list.entries) {
+    const m = /^(?:\[([^\]]+)\]|([^:]+)):(\d+)$/.exec(entry);
+    if (m && (m[1] ?? m[2])!.toLowerCase() === wanted) ports.push(Number(m[3]));
+    else if (entry.toLowerCase() === wanted) return null;
+  }
+  return ports.length > 0 ? ports.sort((a, b) => a - b) : null;
+}
+
 /** What `toHttpError` knows about the request beyond the error itself. */
 export interface FailureContext {
   /** Whether the operator's list was passed: the refusals then say the host is not covered by it. */
   privateHosts: boolean;
+  /** The list itself, when passed: a host it names only with other ports is told so. */
+  list?: PrivateHosts | null;
   maxBytes: number;
   /** The last hop that passed the URL checks, counted in `beforeHop`: a provider error carries no hop. */
   hop: number;
@@ -123,7 +143,8 @@ export function toHttpError(e: unknown, ctx: FailureContext): HttpError {
     const lasting = e.hop === 0 && e.phase === 'url';
     const refuse = (message: string) => new HttpError(400, message, undefined, { lasting });
     // On a redirect hop the package has already redacted from `host` the values this request sent.
-    const notListed = URL_MESSAGES.notListed(e.host ?? '');
+    const ports = ctx.list && e.host ? portsOnly(ctx.list, e.host) : null;
+    const notListed = ports ? URL_MESSAGES.otherPorts(e.host!, ports) : URL_MESSAGES.notListed(e.host ?? '');
     switch (e.code) {
       case 'invalid_url':
         return refuse(reasonText(e.reason, REASON_MESSAGES.malformed));
@@ -320,6 +341,7 @@ async function fetchText(raw: string, request: Outbound): Promise<Fetched> {
   } catch (e) {
     throw toHttpError(e, {
       privateHosts: request.privateHosts !== null,
+      list: request.privateHosts,
       maxBytes: request.maxBytes,
       hop: Math.max(0, hops - 1),
       credentials: request.credentials,
