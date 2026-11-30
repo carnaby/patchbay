@@ -79,12 +79,16 @@ const sizeLabel = (bytes: number) =>
  * lasting HttpError the fetch would throw for the address as written; a name is only refused when it can never load
  * (the DNS answer decides the rest, so the fetch stays the boundary).
  */
-export function checkUrl(raw: string, privateHosts: PrivateHosts | null = null): URL {
+export function checkUrl(
+  raw: string,
+  privateHosts: PrivateHosts | null = null,
+  options: { forEditor?: boolean } = {},
+): URL {
   const checked = packageCheckUrl(raw, privateHosts);
   if (!checked.ok)
     throw toHttpError(checked.error, {
       privateHosts: privateHosts !== null,
-      list: privateHosts,
+      editorList: options.forEditor ? privateHosts : null,
       maxBytes: MAX_BYTES,
       hop: 0,
       credentials: [],
@@ -92,27 +96,15 @@ export function checkUrl(raw: string, privateHosts: PrivateHosts | null = null):
   return new URL(raw);
 }
 
-/**
- * The ports a list names a host with, when it names that host only with ports (`media-app:3000`); null when it names
- * it on every port or not at all. Read from the canonical entries, as the list has no other way to say it.
- */
-function portsOnly(list: PrivateHosts, host: string): number[] | null {
-  const wanted = host.toLowerCase().replace(/^\[|\]$/g, '');
-  const ports: number[] = [];
-  for (const entry of list.entries) {
-    const m = /^(?:\[([^\]]+)\]|([^:]+)):(\d+)$/.exec(entry);
-    if (m && (m[1] ?? m[2])!.toLowerCase() === wanted) ports.push(Number(m[3]));
-    else if (entry.toLowerCase() === wanted) return null;
-  }
-  return ports.length > 0 ? ports.sort((a, b) => a - b) : null;
-}
-
 /** What `toHttpError` knows about the request beyond the error itself. */
 export interface FailureContext {
   /** Whether the operator's list was passed: the refusals then say the host is not covered by it. */
   privateHosts: boolean;
-  /** The list itself, when passed: a host it names only with other ports is told so. */
-  list?: PrivateHosts | null;
+  /**
+   * The list, only when the reader may use it (an editor saving, with the owner's rights): a host it names only with
+   * other ports is told which. Never at fetch time, whose errors viewers of a public dashboard read too.
+   */
+  editorList?: PrivateHosts | null;
   maxBytes: number;
   /** The last hop that passed the URL checks, counted in `beforeHop`: a provider error carries no hop. */
   hop: number;
@@ -143,8 +135,15 @@ export function toHttpError(e: unknown, ctx: FailureContext): HttpError {
     const lasting = e.hop === 0 && e.phase === 'url';
     const refuse = (message: string) => new HttpError(400, message, undefined, { lasting });
     // On a redirect hop the package has already redacted from `host` the values this request sent.
-    const ports = ctx.list && e.host ? portsOnly(ctx.list, e.host) : null;
-    const notListed = ports ? URL_MESSAGES.otherPorts(e.host!, ports) : URL_MESSAGES.notListed(e.host ?? '');
+    // Only a refusal of the URL's port itself, not one by its DNS answer, and only for a name the list gives ports
+    // (a wildcard covering it opens every port).
+    const ports =
+      ctx.editorList && e.host && e.code === 'port_not_allowed' && e.phase === 'url'
+        ? ctx.editorList.namePorts(e.host)
+        : null;
+    const notListed = Array.isArray(ports)
+      ? URL_MESSAGES.otherPorts(e.host!, ports)
+      : URL_MESSAGES.notListed(e.host ?? '');
     switch (e.code) {
       case 'invalid_url':
         return refuse(reasonText(e.reason, REASON_MESSAGES.malformed));
@@ -341,7 +340,6 @@ async function fetchText(raw: string, request: Outbound): Promise<Fetched> {
   } catch (e) {
     throw toHttpError(e, {
       privateHosts: request.privateHosts !== null,
-      list: request.privateHosts,
       maxBytes: request.maxBytes,
       hop: Math.max(0, hops - 1),
       credentials: request.credentials,

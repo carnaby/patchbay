@@ -338,6 +338,32 @@ describe('toHttpError', () => {
     }
   });
 
+  it('names the ports a host is listed with only to an editor, and only for a URL on another port', () => {
+    const list = parsePrivateHosts('*.wild.lan, x.wild.lan:3000, media.lan:3000')!;
+    const refusal = (code: SafeFetchErrorCode, phase: 'url' | 'dns', host: string) =>
+      new SafeFetchError(code, 'x', { hop: 0, phase, host });
+    const editor: FailureContext = { ...ctx, privateHosts: true, editorList: list };
+    expect(toHttpError(refusal('port_not_allowed', 'url', 'media.lan'), editor).message).toBe(
+      URL_MESSAGES.otherPorts('media.lan', [3000]),
+    );
+    // Without the list in the context, as at every fetch, the reader may be a viewer: no entries, no ports.
+    expect(
+      toHttpError(refusal('port_not_allowed', 'url', 'media.lan'), { ...ctx, privateHosts: true }).message,
+    ).toBe(URL_MESSAGES.notListed('media.lan'));
+    // On the listed port and refused by its DNS answer: the port is not the reason.
+    for (const code of ['blocked_address', 'plain_http_not_allowed', 'port_not_allowed'] as const) {
+      expect(toHttpError(refusal(code, 'dns', 'media.lan'), editor).message, code).toBe(
+        URL_MESSAGES.notListed('media.lan'),
+      );
+    }
+    // A wildcard covers the name on every port, whatever its own entry says.
+    for (const code of ['port_not_allowed', 'plain_http_not_allowed'] as const) {
+      expect(toHttpError(refusal(code, 'url', 'x.wild.lan'), editor).message, code).toBe(
+        URL_MESSAGES.notListed('x.wild.lan'),
+      );
+    }
+  });
+
   it('anything else: the request failed, without its text', () => {
     for (const e of [new Error('ECONNRESET for http://u:secret@x/'), 'a string', null]) {
       expect(toHttpError(e, ctx)).toMatchObject({ status: 502, message: 'Request failed', lasting: false });
@@ -832,11 +858,10 @@ describe('checkUrl', () => {
       ['http://127.0.0.1/', '127.0.0.1'],
       ['http://[::1]:9091/', '::1'],
     ] as const) {
-      // Listed, but only with another port: the refusal says so, at save and at fetch alike.
-      expect(() => checkUrl(url, hosts), url).toThrow(URL_MESSAGES.otherPorts(host, [9090]));
+      expect(() => checkUrl(url, hosts), url).toThrow(URL_MESSAGES.notListed(host));
       await expect(safeFetchJson(url, { privateHosts: hosts }), url).rejects.toMatchObject({
         status: 400,
-        message: URL_MESSAGES.otherPorts(host, [9090]),
+        message: URL_MESSAGES.notListed(host),
         lasting: true,
       });
     }

@@ -709,7 +709,7 @@ export class DashboardService {
     ownerId: string | null,
     before: DashboardDoc,
     after: DashboardDoc,
-    options: { restore?: boolean } = {},
+    options: { restore?: boolean; editorSeesList?: boolean } = {},
   ) {
     const previous = new Map(before.datasets.map((d) => [d.id, JSON.stringify(d.source)]));
     const changed = after.datasets.flatMap((d) =>
@@ -743,7 +743,9 @@ export class DashboardService {
       changed.some((s) => !this.isTrustedSource(s.request))
     )
       throw badRequest(URL_SOURCES_SIGNED_IN);
-    if (!options.restore) for (const s of changed) this.checkPrivateHosts(ownerId, s.id, s.request.url);
+    if (!options.restore)
+      for (const s of changed)
+        this.checkPrivateHosts(ownerId, s.id, s.request.url, options.editorSeesList === true);
   }
 
   /**
@@ -752,7 +754,7 @@ export class DashboardService {
    * rule, so this only spares a dataset that can never load. A host name not in the list passes, because it may
    * resolve into a listed range: the fetch decides.
    */
-  private checkPrivateHosts(ownerId: string | null, datasetId: string, url: string) {
+  private checkPrivateHosts(ownerId: string | null, datasetId: string, url: string, editorSeesList: boolean) {
     const hosts = this.privateHostsFor(ownerId);
     // A name the list gives only other ports (`media-app:3000`) can never load on the default https port either.
     const listed = hosts !== null && this.listMentions(hosts, url);
@@ -762,7 +764,8 @@ export class DashboardService {
     if (this.privateHosts && !hosts)
       throw badRequest(`Dataset "${datasetId}": ${this.privateHostsRefusal()}`);
     try {
-      checkUrl(url, hosts);
+      // The ports a name is listed with only for an editor who may use the list; others get the general refusal.
+      checkUrl(url, hosts, { forEditor: editorSeesList });
     } catch (e) {
       if (e instanceof HttpError) throw badRequest(`Dataset "${datasetId}": ${e.message}`);
       throw e;
@@ -935,7 +938,10 @@ export class DashboardService {
   ) {
     // Nothing before a new dashboard: every dataset counts as added.
     const previous = before ?? emptyDashboard(after.title);
-    this.checkUrlSources(target.ownerId, previous, after, { restore: options.restore === true });
+    this.checkUrlSources(target.ownerId, previous, after, {
+      restore: options.restore === true,
+      editorSeesList: this.privateHostsFor(p.user?.id ?? null) !== null,
+    });
     this.checkSecretRefs(target, previous, after, p, options);
     // Null, not the empty document: a new dashboard pays for all of its bytes and cannot be an old one kept loading.
     this.checkSize(target.ownerId, before, after);
@@ -1687,7 +1693,7 @@ export class DashboardService {
     // The fetch's own checks on the address before connecting: a private address the list does not cover could never
     // be reached. A name is left to the fetch, which decides by its DNS answer.
     try {
-      checkUrl(binding.origin, hosts);
+      checkUrl(binding.origin, hosts, { forEditor: true });
     } catch (e) {
       if (e instanceof HttpError) throw badRequest(e.message);
       throw e;
