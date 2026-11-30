@@ -3,7 +3,12 @@
  * MCP server call into this class, so there is exactly one place that decides
  * who may see or change what.
  */
-import { isSecretError, vaultHttpCredential } from '@carnaby/vault';
+import {
+  type HttpSecretBinding,
+  isSecretError,
+  type SecretRow as VaultSecretRow,
+  vaultHttpCredential,
+} from '@carnaby/vault';
 import {
   type Actor,
   applyOps,
@@ -1706,6 +1711,7 @@ export class DashboardService {
     const user = this.secretsWriter(p);
     const info = this.secrets.info(user.id, id);
     if (!info) throw notFound('Secret not found');
+    this.secrets.assertIntact(user.id, id);
     const value = rawValue.trim();
     const issue = secretValueIssue(value, info.placement);
     if (issue) throw badRequest(issue);
@@ -1739,14 +1745,22 @@ export class DashboardService {
     if (ownerId === null) throw lastingError(403, CREDENTIAL_ERRORS.unavailable);
     if (!this.mayUseSecrets(ownerId)) throw lastingError(403, CREDENTIAL_ERRORS.off);
     const store = this.secrets.storeFor(ownerId);
-    const rows = await Promise.all(ids.map((id) => store.get(id)));
-    const found = rows.filter((r) => r !== null);
-    if (found.length !== ids.length) throw lastingError(403, CREDENTIAL_ERRORS.unavailable);
     const url = dataset.source.url;
-    // The store only holds http bindings; anything else could never be sent here either.
-    const bindings = found.map((r) => r.binding).filter((b) => b.kind === 'http');
-    if (bindings.length !== found.length || bindings.some((b) => !bindingMatches(b, url).ok))
-      throw lastingError(403, CREDENTIAL_ERRORS.bound);
+    // Reading the rows and matching their bindings can fail like opening them (a database error, a row of the wrong
+    // type): the same refusal, never the error's own text.
+    let found: VaultSecretRow[];
+    let bindings: HttpSecretBinding[];
+    let matched: boolean;
+    try {
+      found = (await Promise.all(ids.map((id) => store.get(id)))).filter((r) => r !== null);
+      // The store only holds http bindings; anything else could never be sent here either.
+      bindings = found.map((r) => r.binding).filter((b) => b.kind === 'http');
+      matched = bindings.length === found.length && bindings.every((b) => bindingMatches(b, url).ok);
+    } catch (e) {
+      throw this.secretFailure(ids.join(', '), e);
+    }
+    if (found.length !== ids.length) throw lastingError(403, CREDENTIAL_ERRORS.unavailable);
+    if (!matched) throw lastingError(403, CREDENTIAL_ERRORS.bound);
     const resolver = this.secrets.resolverFor(ownerId);
     const use: SecretUse = { dashboardId: target.id, datasetId: dataset.id };
     // Opened once up front, so a damaged ciphertext or a changed row is refused before any request; the value is
@@ -1807,11 +1821,17 @@ export class DashboardService {
    * sent, never quoted. The error's text can describe the row, so the log names only the secret and the error's class.
    */
   private secretFailure(id: string, e: unknown): HttpError {
-    if (!this.failureLogged.has(id)) {
-      this.failureLogged.add(id);
-      console.warn(`[patchbay] secret ${id} cannot be used: ${e instanceof Error ? e.name : typeof e}`);
+    const code = e instanceof Error && 'code' in e && typeof e.code === 'string' ? ` ${e.code}` : '';
+    const kind = `${e instanceof Error ? e.name : typeof e}${code}`;
+    if (!this.failureLogged.has(`${id} ${kind}`)) {
+      this.failureLogged.add(`${id} ${kind}`);
+      console.warn(`[patchbay] secret ${id} cannot be used: ${kind}`);
     }
-    return lastingError(403, CREDENTIAL_ERRORS.unavailable);
+    // A value of the wrong type (a damaged row, a bug) fails the same way on every try; anything else (a locked
+    // database, I/O) may pass on the next one, so it is retried as usual.
+    return e instanceof TypeError
+      ? lastingError(403, CREDENTIAL_ERRORS.unavailable)
+      : new HttpError(502, CREDENTIAL_ERRORS.unavailable);
   }
 
   /** Once per secret per process: a dashboard refreshing every second must not flood the log. */

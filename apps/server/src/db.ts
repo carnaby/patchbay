@@ -159,8 +159,11 @@ const MIGRATIONS: string[] = [
     origin       TEXT NOT NULL,
     path_prefix  TEXT NOT NULL DEFAULT '/',
     placement    TEXT NOT NULL CHECK (placement IN ('bearer', 'header', 'query')),
-    -- A bearer token has no parameter name; a header or query secret always has one (the vault's binding rules).
-    param_name   TEXT CHECK ((placement = 'bearer') = (param_name IS NULL)),
+    -- A bearer token has no parameter name; a header or query secret always has a non-empty one (the vault's binding
+    -- rules: param_not_allowed, param_missing).
+    param_name   TEXT CHECK (
+      CASE WHEN placement = 'bearer' THEN param_name IS NULL ELSE param_name IS NOT NULL AND param_name <> '' END
+    ),
     key_id       TEXT NOT NULL,
     sealed       TEXT NOT NULL,
     revision     INTEGER NOT NULL DEFAULT 1,

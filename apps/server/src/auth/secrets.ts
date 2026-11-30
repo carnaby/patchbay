@@ -74,13 +74,27 @@ const toInfo = (r: SecretRow): SecretInfo => ({
   lastUsedAt: r.last_used_at,
 });
 
+/** A column read as text: anything else (a BLOB in a table edited by hand) is empty, so it never matches or opens. */
+const text = (v: unknown): string => (typeof v === 'string' ? v : '');
+
 const bindingOf = (r: BoundColumns): HttpSecretBinding => ({
   kind: 'http',
-  origin: r.origin,
-  pathPrefix: r.path_prefix,
+  origin: text(r.origin),
+  pathPrefix: text(r.path_prefix),
   placement: r.placement,
-  paramName: r.param_name,
+  paramName: typeof r.param_name === 'string' ? r.param_name : null,
 });
+
+/** A row whose columns are not all of their declared type: only a database edited or restored by hand holds one. */
+const malformed = (r: SecretRow): boolean =>
+  [r.id, r.user_id, r.origin, r.path_prefix, r.placement, r.key_id, r.sealed].some(
+    (v) => typeof v !== 'string',
+  ) ||
+  !['bearer', 'header', 'query'].includes(r.placement) ||
+  (r.param_name !== null && typeof r.param_name !== 'string');
+
+const DAMAGED =
+  'This secret is damaged in the database and cannot take a new value. Delete it and create it again.';
 
 /**
  * The vault's view of a row. Patchbay looks secrets up by id, so the reference is the id; the owner is part of the
@@ -160,6 +174,12 @@ export class Secrets {
     return rows.map(toInfo);
   }
 
+  /** Whether the row cannot be trusted to hold its binding: the owner deletes it and creates it again. */
+  assertIntact(userId: string, id: string): void {
+    const r = this.row(userId, id);
+    if (r && malformed(r)) throw new HttpError(409, DAMAGED);
+  }
+
   info(userId: string, id: string): SecretInfo | null {
     const r = this.row(userId, id);
     return r ? toInfo(r) : null;
@@ -224,6 +244,7 @@ export class Secrets {
     const keyring = this.requireKeyring();
     const r = this.row(userId, id);
     if (!r) return null;
+    if (malformed(r)) throw new HttpError(409, DAMAGED);
     const { keyId, sealed } = keyring.seal(value, aadFor(vaultRow(r)));
     this.db
       .prepare(

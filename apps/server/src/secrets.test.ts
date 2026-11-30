@@ -856,6 +856,85 @@ describe('credentials resolved through the vault', () => {
     }
   });
 
+  it('binding columns that are not text refuse the dataset generically, and the owner gets a clear answer', async () => {
+    const cookie = await env.login('blob-binding@example.com');
+    // A query secret: its parameter name is compared with the URL's before anything is opened.
+    const query = await env.secret(cookie, { placement: 'query', paramName: 'api_key' });
+    const bearer = await env.secret(cookie);
+    const dash = await env.dashboard(cookie);
+    await env.ops(dash, cookie, [
+      addDataset(http('query', '/v1/orders', [query.id])),
+      addDataset(http('bearer', '/v1/orders?b=1', [bearer.id])),
+    ]);
+    env.deps.db.exec(
+      'PRAGMA foreign_keys = OFF; ALTER TABLE secrets RENAME TO secrets_typed; CREATE TABLE secrets AS SELECT * FROM secrets_typed; PRAGMA foreign_keys = ON;',
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      // BLOBs where the parameter name and the origin belong (a TEXT column without STRICT keeps a BLOB as it is).
+      env.deps.db.prepare("UPDATE secrets SET param_name = X'3432' WHERE id = ?").run(query.id);
+      env.deps.db.prepare("UPDATE secrets SET origin = X'0102' WHERE id = ?").run(bearer.id);
+      const mark = api.requests.length;
+      for (const id of ['query', 'bearer']) {
+        const res = await env.call(`/api/dashboards/${dash}/data/${id}`, { cookie });
+        expect(res.status, res.text).toBe(200);
+        expect(res.json.lasting, id).toBe(true);
+        expect(res.json.error, id).toMatch(/^Credentials /);
+        expect(res.text, id).not.toMatch(/TypeError|toLowerCase|is not a function/);
+      }
+      expect(api.requests.length).toBe(mark);
+      for (const s of [query, bearer]) {
+        const res = await env.call(`/api/secrets/${s.id}/value`, {
+          method: 'PUT',
+          body: { value: value() },
+          cookie,
+        });
+        expect(res.status, res.text).toBe(409);
+        expect(res.json.error).toBe(
+          'This secret is damaged in the database and cannot take a new value. Delete it and create it again.',
+        );
+      }
+    } finally {
+      warn.mockRestore();
+      env.deps.db.exec(
+        'PRAGMA foreign_keys = OFF; DROP TABLE secrets; ALTER TABLE secrets_typed RENAME TO secrets; PRAGMA foreign_keys = ON;',
+      );
+    }
+  });
+
+  it('a transient failure of a secret (a locked database) is refused for now, not for good', async () => {
+    const cookie = await env.login('secret-locked@example.com');
+    const owner = env.deps.users.upsert({ email: 'secret-locked@example.com', name: 'L' });
+    const s = await env.secret(cookie);
+    const dash = await env.dashboard(cookie);
+    await env.ops(dash, cookie, [addDataset(http('orders', '/v1/orders', [s.id]))]);
+    const real = env.deps.secrets.resolverFor(owner.id);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const spy = vi.spyOn(env.deps.secrets, 'resolverFor').mockReturnValue({
+      resolveForHttp: async () => {
+        throw Object.assign(new Error('database is locked secret-detail-x9'), { code: 'ERR_SQLITE_ERROR' });
+      },
+    } as never);
+    try {
+      const mark = api.requests.length;
+      const res = await env.call(`/api/dashboards/${dash}/data/orders`, { cookie });
+      expect(res.status, res.text).toBe(200);
+      expect(res.json.error).toBe('Credentials for this source are not available.');
+      expect(res.json.lasting).toBeUndefined();
+      expect(res.text).not.toMatch(/locked|secret-detail/);
+      expect(api.requests.length).toBe(mark);
+      const about = warn.mock.calls.map((a) => a.join(' ')).filter((l) => l.includes(s.id));
+      expect(about).toEqual([`[patchbay] secret ${s.id} cannot be used: Error ERR_SQLITE_ERROR`]);
+    } finally {
+      spy.mockRestore();
+      warn.mockRestore();
+    }
+    // Once the database answers again, the next load works: nothing was remembered as lasting.
+    expect(real).toBeDefined();
+    const again = await env.call(`/api/dashboards/${dash}/data/orders`, { cookie });
+    expect(again.json.error).toBeUndefined();
+  });
+
   it('any other failure of a secret is a lasting generic refusal, before the request and on a hop', async () => {
     const cookie = await env.login('secret-failure@example.com');
     const owner = env.deps.users.upsert({ email: 'secret-failure@example.com', name: 'F' });
