@@ -529,6 +529,13 @@ describe('a self-hosted instance with ALLOW_PRIVATE_HOSTS=127.0.0.1', () => {
     });
     expect(refused.status).toBe(400);
     expect(refused.json.error).toContain('only for hosts listed in ALLOW_PRIVATE_HOSTS by name or address');
+    // Over https:// on the default port, a private address the list does not cover could never be reached either.
+    const unlisted = await lan.call('/api/secrets', {
+      body: { name: 'Router', sendTo: 'https://192.168.0.1/', placement: 'bearer', value: TOKEN },
+      headers: auth,
+    });
+    expect(unlisted.status).toBe(400);
+    expect(unlisted.json.error).toContain('192.168.0.1 is not covered by this server');
     expect((await lan.call('/api/me', { headers: auth })).json.privateHosts).toBe(true);
   });
 

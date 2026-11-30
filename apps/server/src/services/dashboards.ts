@@ -1668,6 +1668,14 @@ export class DashboardService {
       throw badRequest(
         `Secrets go over http:// or to another port only for hosts listed in ALLOW_PRIVATE_HOSTS by name or address; ${origin.hostname} is not.`,
       );
+    // The fetch's own checks on the address before connecting: a private address the list does not cover could never
+    // be reached. A name is left to the fetch, which decides by its DNS answer.
+    try {
+      checkUrl(binding.origin, hosts);
+    } catch (e) {
+      if (e instanceof HttpError) throw badRequest(e.message);
+      throw e;
+    }
     const paramName = input.paramName?.trim() || null;
     const paramIssue = secretParamIssue(input.placement, paramName);
     if (paramIssue) throw badRequest(paramIssue);

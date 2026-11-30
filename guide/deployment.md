@@ -281,9 +281,10 @@ Examples (addresses are placeholders for your own):
   request, which Patchbay does not make.
 
 Secrets can be bound to listed hosts over `http://` and on other ports, but only to a host the list names by name or
-address (not one that merely resolves into a range today). Over plain http the value crosses your network
-unencrypted; the dialog says so. The binding is checked against the list when the secret is created, so narrowing the
-list later does not re-check secrets that already exist: delete and recreate them.
+address (not one that merely resolves into a range today). A private address the list does not cover is refused too,
+also over `https://` on the default port, since no request could ever reach it. Over plain http the value crosses your
+network unencrypted; the dialog says so. The binding is checked against the list when the secret is created, so
+narrowing the list later does not re-check secrets that already exist: delete and recreate them.
 
 In Docker:
 

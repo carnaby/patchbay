@@ -486,6 +486,12 @@ describe('managing secrets over REST', () => {
         expect(res.status, sendTo).toBe(400);
         expect(res.json.error).toBe('Secrets are only sent to https:// addresses');
       }
+      // An address the fetch refuses before connecting could never be used: answered at save time.
+      for (const sendTo of ['https://192.168.1.10/api/', 'https://[::1]/', 'https://3232235786/']) {
+        const res = await create(sendTo);
+        expect(res.status, sendTo).toBe(400);
+        expect(res.json.error, sendTo).toBe('URLs pointing to private or local networks are not allowed');
+      }
       const upper = await create('https://API.example.com/v1');
       expect(upper.status, upper.text).toBe(201);
       expect(upper.json).toMatchObject({ origin: 'https://api.example.com', pathPrefix: '/v1/' });
