@@ -4,8 +4,13 @@
  * tested in kit. Every upstream is a fake server on 127.0.0.1, reached with `127.0.0.1` listed; names resolve through
  * `fakeResolver`, never through real DNS.
  */
-import { createServer } from 'node:http';
-import { type CredentialProvider, SafeFetchError, type SafeFetchErrorCode } from '@carnaby/safe-fetch';
+import {
+  type CredentialProvider,
+  SAFE_FETCH_ERROR_CODES,
+  SAFE_FETCH_ERROR_REASONS,
+  SafeFetchError,
+  type SafeFetchErrorCode,
+} from '@carnaby/safe-fetch';
 import {
   SecretBindingError,
   SecretNotFoundError,
@@ -29,16 +34,12 @@ import {
 } from './safe-fetch.ts';
 import { APP_VERSION, USER_AGENT } from './version.ts';
 
-const REDIRECT_REFUSED =
-  'The address redirected to an address Patchbay does not follow (an invalid address, or from https:// to http://), so the request was stopped.';
-
 const provider: CredentialProvider = async () => {
   throw new Error('not called by toHttpError');
 };
 
 const ctx: FailureContext = {
   privateHosts: false,
-  method: 'GET',
   maxBytes: 5 * 1024 * 1024,
   hop: 0,
   credentials: [],
@@ -48,25 +49,51 @@ const fail = (code: SafeFetchErrorCode, hop = 0, phase: 'url' | 'dns' | 'connect
   new SafeFetchError(code, 'a package message', { hop, phase, host: 'a.lan' });
 
 describe('toHttpError', () => {
-  it('invalid_url on the address as written: 400 with the package text, lasting', () => {
-    for (const message of [
-      'Invalid URL',
-      'Only https:// URLs are allowed',
-      'URLs with credentials are not allowed',
-    ]) {
+  it('invalid_url on the address as written: 400 with patchbay text by reason, lasting', () => {
+    for (const [reason, message] of [
+      ['malformed', 'Invalid URL'],
+      ['scheme', 'Only https:// URLs are allowed'],
+      ['credentials', 'URLs with credentials are not allowed'],
+      ['request_object', 'Invalid URL'],
+    ] as const) {
       expect(
-        toHttpError(new SafeFetchError('invalid_url', message, { hop: 0, phase: 'url' }), ctx),
+        toHttpError(
+          new SafeFetchError('invalid_url', 'a package message', { hop: 0, phase: 'url', reason }),
+          ctx,
+        ),
+        reason,
       ).toMatchObject({ status: 400, message, lasting: true });
     }
   });
 
-  it('invalid_url on a redirect target: 400 with the package text, transient', () => {
+  it('invalid_url on a redirect target: 400, transient', () => {
     expect(
-      toHttpError(new SafeFetchError('invalid_url', 'Invalid URL', { hop: 1, phase: 'url' }), {
-        ...ctx,
-        hop: 1,
-      }),
-    ).toMatchObject({ status: 400, message: 'Invalid URL', lasting: false });
+      toHttpError(
+        new SafeFetchError('invalid_url', 'a package message', { hop: 1, phase: 'url', reason: 'scheme' }),
+        { ...ctx, hop: 1 },
+      ),
+    ).toMatchObject({ status: 400, message: 'Only https:// URLs are allowed', lasting: false });
+  });
+
+  it('has its own text for every code and every reason the package can report', () => {
+    // The tables are exhaustive by type; this keeps a code that falls through to the generic text visible.
+    const generic = new Set(['aborted', 'connection_lost', 'failed']);
+    for (const code of SAFE_FETCH_ERROR_CODES) {
+      const e = toHttpError(fail(code), ctx);
+      expect(e, code).toBeInstanceOf(HttpError);
+      expect(e.message === 'Request failed', code).toBe(generic.has(code));
+    }
+    const texts = new Set<string>();
+    for (const reason of SAFE_FETCH_ERROR_REASONS) {
+      const code = ['bad_location', 'downgrade', 'method'].includes(reason)
+        ? 'redirect_rejected'
+        : 'invalid_url';
+      const e = toHttpError(new SafeFetchError(code, 'x', { hop: 1, phase: 'url', reason }), ctx);
+      expect(e.message, reason).not.toBe('Request failed');
+      texts.add(e.message);
+    }
+    // request_object shares the malformed text: patchbay always passes a URL string.
+    expect(texts.size).toBe(SAFE_FETCH_ERROR_REASONS.length - 1);
   });
 
   it('plain_http_not_allowed without a list: the https-only text that names the setting', () => {
@@ -125,30 +152,39 @@ describe('toHttpError', () => {
     });
   });
 
-  it('redirect_rejected on a POST: the body is not resent', () => {
-    const e = toHttpError(new SafeFetchError('redirect_rejected', 'x', { hop: 1, phase: 'url' }), {
-      ...ctx,
-      method: 'POST',
-    });
-    expect(e.message).toBe(URL_MESSAGES.postRedirect);
-    expect(e).toMatchObject({ status: 502, lasting: false });
-    // The package reports a POST's redirect on the hop that answered it, in phase response.
-    expect(
-      toHttpError(new SafeFetchError('redirect_rejected', 'x', { hop: 0, phase: 'response' }), {
-        ...ctx,
-        method: 'POST',
-      }).message,
-    ).toBe(URL_MESSAGES.postRedirect);
+  it('plain_http_not_allowed and port_not_allowed from the DNS answer: the host is not covered, transient', () => {
+    // With a list, a name over plain http or on another port that resolves to a public address.
+    for (const code of ['plain_http_not_allowed', 'port_not_allowed'] as const) {
+      expect(toHttpError(fail(code, 0, 'dns'), { ...ctx, privateHosts: true }), code).toMatchObject({
+        status: 400,
+        message: URL_MESSAGES.notListed('a.lan'),
+        lasting: false,
+      });
+    }
   });
 
-  it('redirect_rejected on a GET: one text for a bad Location and for a downgrade', () => {
+  it('redirect_rejected of a POST: the body is not resent', () => {
+    // The package reports a POST's redirect on the hop that answered it, in phase response.
+    const e = toHttpError(
+      new SafeFetchError('redirect_rejected', 'x', { hop: 0, phase: 'response', reason: 'method' }),
+      ctx,
+    );
+    expect(e).toMatchObject({ status: 502, message: URL_MESSAGES.postRedirect, lasting: false });
+  });
+
+  it('redirect_rejected of a GET: its own text for a bad Location and for a downgrade', () => {
     expect(
-      toHttpError(new SafeFetchError('redirect_rejected', 'x', { hop: 1, phase: 'url' }), ctx),
-    ).toMatchObject({
-      status: 502,
-      message: REDIRECT_REFUSED,
-      lasting: false,
-    });
+      toHttpError(
+        new SafeFetchError('redirect_rejected', 'x', { hop: 1, phase: 'url', reason: 'bad_location' }),
+        ctx,
+      ),
+    ).toMatchObject({ status: 502, message: URL_MESSAGES.badRedirect, lasting: false });
+    expect(
+      toHttpError(
+        new SafeFetchError('redirect_rejected', 'x', { hop: 1, phase: 'url', reason: 'downgrade' }),
+        ctx,
+      ),
+    ).toMatchObject({ status: 502, message: URL_MESSAGES.downgrade, lasting: false });
   });
 
   it('too_many_redirects, too_large and timeout: 502 with their texts, transient', () => {
@@ -277,6 +313,8 @@ describe('the layer against a fake upstream', () => {
             );
           case '/missing':
             return json(res, 404, { error: 'not found' });
+          case '/failing-large':
+            return json(res, 500, { pad: 'x'.repeat(200_000) });
           case '/feed':
             res.writeHead(200, { 'content-type': 'application/rss+xml; charset=utf-8' });
             return res.end('<rss/>');
@@ -337,6 +375,32 @@ describe('the layer against a fake upstream', () => {
       message: 'Upstream responded 404',
       lasting: false,
     });
+  });
+
+  it('a large error body still says the status, whatever the byte limit', async () => {
+    for (const maxBytes of [undefined, 1024]) {
+      await expect(
+        safeFetchJson(`${api.origin}/failing-large`, {
+          privateHosts: local,
+          ...(maxBytes ? { maxBytes } : {}),
+        }),
+        String(maxBytes),
+      ).rejects.toMatchObject({ status: 502, message: 'Upstream responded 500', lasting: false });
+    }
+    await expect(
+      safeFetchText(`${api.origin}/failing-large`, { accept: '*/*', privateHosts: local }),
+    ).rejects.toMatchObject({ status: 502, message: 'Upstream responded 500' });
+  });
+
+  it('with a list, a name over plain http that resolves to a public address is not covered, transient', async () => {
+    const mark = api.requests.length;
+    await expect(
+      safeFetchJson(`http://api.test:${api.port}/ok`, {
+        privateHosts: local,
+        dnsResolver: fakeResolver(['93.184.216.34']),
+      }),
+    ).rejects.toMatchObject({ status: 400, message: URL_MESSAGES.notListed('api.test'), lasting: false });
+    expect(since(mark)).toEqual([]);
   });
 
   it('names the running release in its user agent', async () => {
@@ -511,84 +575,39 @@ describe('the layer against a fake upstream', () => {
   });
 });
 
-describe('checkUrl drift', () => {
-  let free = 0;
-  const loopbackDns = fakeResolver(['127.0.0.1']);
-
-  beforeAll(async () => {
-    // A port nothing listens on: a request that passes the URL check meets a refused connection, on any OS.
-    const probe = createServer();
-    await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
-    free = (probe.address() as { port: number }).port;
-    await new Promise((resolve) => probe.close(resolve));
-  });
-
-  const urls = () => [
-    'http://x/',
-    `http://x:${free}/`,
-    'https://x:8443/',
-    `https://x:${free}/`,
-    'https://10.0.0.1/',
-    'https://[::1]/',
-    `http://[::1]:${free}/`,
-    'ftp://x/',
-    'https://u:p@x/',
-    'http://u:p@x/',
-    'not a url',
-    `http://127.0.0.1:${free}/`,
-    `http://127.0.0.1:${free + 1}/`,
-    'https://169.254.169.254/',
-    'http://3232235786/',
-    `http://api.test:${free}/`,
-    `http://api.test:${free + 1}/`,
-  ];
-
-  const lists = () => [
-    null,
-    parsePrivateHosts('127.0.0.1'),
-    parsePrivateHosts(`127.0.0.1:${free}, [::1]:${free}, api.test:${free}`),
-  ];
-
-  /** "refused" with the HttpError when the URL check refuses it, else "passed". */
-  const viaCheck = (url: string, hosts: ReturnType<typeof parsePrivateHosts>) => {
-    try {
-      checkUrl(url, hosts);
-      return 'passed';
-    } catch (e) {
-      expect(e, url).toBeInstanceOf(HttpError);
-      expect((e as HttpError).lasting, url).toBe(true);
-      return `refused: ${(e as HttpError).status} ${(e as HttpError).message}`;
-    }
-  };
-
-  /** The same through the fetch: only a lasting 400 is a refusal before connecting. */
-  const viaFetch = async (url: string, hosts: ReturnType<typeof parsePrivateHosts>) => {
-    try {
-      await safeFetchJson(url, { privateHosts: hosts, dnsResolver: loopbackDns, timeoutMs: 2000 });
-      return 'passed';
-    } catch (e) {
-      if (e instanceof HttpError && e.status === 400 && e.lasting) return `refused: ${e.status} ${e.message}`;
-      return 'passed';
-    }
-  };
-
-  it('refuses exactly what the fetch refuses before connecting, with the same message', async () => {
-    for (const hosts of lists()) {
-      for (const url of urls()) {
-        const label = `${url} with ${hosts ? hosts.entries.join(', ') : 'no list'}`;
-        expect(viaCheck(url, hosts), label).toBe(await viaFetch(url, hosts));
-      }
+describe('checkUrl', () => {
+  it('words the package check like the fetch, lasting', () => {
+    const hosts = parsePrivateHosts('127.0.0.1')!;
+    for (const [url, list, message] of [
+      ['not a url', null, 'Invalid URL'],
+      ['ftp://x/', null, 'Only https:// URLs are allowed'],
+      ['https://u:p@x/', null, 'URLs with credentials are not allowed'],
+      ['http://x/', null, URL_MESSAGES.httpOff],
+      ['https://x:8443/', null, URL_MESSAGES.portOff],
+      ['https://10.0.0.1/', null, URL_MESSAGES.privateOff],
+      ['http://10.0.0.1/', hosts, URL_MESSAGES.notListed('10.0.0.1')],
+    ] as const) {
+      const thrown = (() => {
+        try {
+          checkUrl(url, list);
+        } catch (e) {
+          return e;
+        }
+        return null;
+      })();
+      expect(thrown, url).toBeInstanceOf(HttpError);
+      expect(thrown, url).toMatchObject({ status: 400, message, lasting: true });
     }
   });
 
   it('limits an address entry with a port to that port, also for a bracketed IPv6 literal', async () => {
-    const hosts = parsePrivateHosts(`127.0.0.1:${free}, [::1]:${free}`);
-    expect(() => checkUrl(`http://127.0.0.1:${free}/`, hosts)).not.toThrow();
-    expect(() => checkUrl(`http://[::1]:${free}/`, hosts)).not.toThrow();
+    const hosts = parsePrivateHosts('127.0.0.1:9090, [::1]:9090');
+    expect(() => checkUrl('http://127.0.0.1:9090/', hosts)).not.toThrow();
+    expect(() => checkUrl('http://[::1]:9090/', hosts)).not.toThrow();
     for (const [url, host] of [
-      [`http://127.0.0.1:${free + 1}/`, '127.0.0.1'],
+      ['http://127.0.0.1:9091/', '127.0.0.1'],
       ['http://127.0.0.1/', '127.0.0.1'],
-      [`http://[::1]:${free + 1}/`, '::1'],
+      ['http://[::1]:9091/', '::1'],
     ] as const) {
       expect(() => checkUrl(url, hosts), url).toThrow(URL_MESSAGES.notListed(host));
       await expect(safeFetchJson(url, { privateHosts: hosts }), url).rejects.toMatchObject({

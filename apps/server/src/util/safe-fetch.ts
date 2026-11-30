@@ -5,23 +5,23 @@
  * operator's ALLOW_PRIVATE_HOSTS (util/private-hosts.ts) for a dashboard that may use it (DashboardService decides).
  * It checks every resolved address inside the socket's DNS lookup, follows redirects by hand and re-checks them,
  * attaches credentials per hop and caps time and size. This module keeps patchbay's side: the English texts users
- * and agents see (`toHttpError`), which failures are lasting, the JSON limits, and a synchronous URL check for
- * save-time answers. Connector hosts are fixed in code and use `fetchJson` directly.
+ * and agents see (`toHttpError`), which failures are lasting, and the JSON limits. Connector hosts are fixed in code
+ * and use `fetchJson` directly.
  */
 
-import { isIP } from 'node:net';
 import {
   type CredentialProvider,
   type DnsResolver,
-  isPrivateAddress,
+  checkUrl as packageCheckUrl,
   SafeFetchError,
+  type SafeFetchErrorReason,
   safeFetch,
 } from '@carnaby/safe-fetch';
 import { isSecretError, sanitize } from '@carnaby/vault';
 import { CREDENTIAL_ERRORS } from '@patchbay/core';
 import { HttpError, lastingError } from './errors.ts';
 import { jsonShapeProblem, MAX_JSON_DEPTH } from './json-shape.ts';
-import { type PrivateHosts, urlPort } from './private-hosts.ts';
+import type { PrivateHosts } from './private-hosts.ts';
 import { USER_AGENT } from './version.ts';
 
 export { isPrivateAddress } from '@carnaby/safe-fetch';
@@ -40,96 +40,58 @@ export const URL_MESSAGES = {
     `${host} is not covered by this server's ALLOW_PRIVATE_HOSTS. Private addresses, plain http:// and ports other than 443 work only for the hosts listed there.`,
   postRedirect:
     'The API answered the POST with a redirect to another address; Patchbay does not resend the body. Use the final address.',
+  badRedirect: 'The API redirected to an address that is not valid, so the request was stopped.',
+  downgrade: 'The address redirected from https:// to http://, so the request was stopped.',
 } as const;
 
 /**
- * The package reports a bad `Location` and an https:// to http:// redirect with one code and no field that tells them
- * apart, and its message texts are never matched, so both get this sentence.
+ * Why the package refused a URL (`invalid_url`) or a redirect (`redirect_rejected`). A reason the package adds fails
+ * the typecheck here until it has a text.
  */
-const REDIRECT_REFUSED =
-  'The address redirected to an address Patchbay does not follow (an invalid address, or from https:// to http://), so the request was stopped.';
+const REASON_MESSAGES: Record<SafeFetchErrorReason, string> = {
+  malformed: 'Invalid URL',
+  scheme: 'Only https:// URLs are allowed',
+  credentials: 'URLs with credentials are not allowed',
+  // Patchbay always passes a URL string, never a Request.
+  request_object: 'Invalid URL',
+  bad_location: URL_MESSAGES.badRedirect,
+  downgrade: URL_MESSAGES.downgrade,
+  method: URL_MESSAGES.postRedirect,
+};
 
 const sizeLabel = (bytes: number) =>
   bytes >= 1024 * 1024 ? `${bytes / 1024 / 1024} MB` : `${Math.round(bytes / 1024)} KB`;
 
 /**
- * The checks the package runs on a URL before any connection, mirrored: the package does not export its own. Used
- * only for early save-time answers (DashboardService); the fetch stays the boundary, and a drift test runs the same
- * URLs through both. Returns the parsed URL, or the refusal the fetch would throw on its first hop.
- */
-function urlRefusal(raw: string, privateHosts: PrivateHosts | null): URL | SafeFetchError {
-  // Only an invalid_url keeps its message (the package's text, word for word); `toHttpError` words the others.
-  const refuse = (
-    code: 'invalid_url' | 'plain_http_not_allowed' | 'port_not_allowed' | 'blocked_address',
-    message: string,
-    host?: string,
-  ) =>
-    new SafeFetchError(
-      code,
-      message,
-      host === undefined ? { hop: 0, phase: 'url' } : { hop: 0, phase: 'url', host },
-    );
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    return refuse('invalid_url', 'Invalid URL');
-  }
-  const plain = url.protocol === 'http:';
-  if (url.protocol !== 'https:' && !plain) return refuse('invalid_url', 'Only https:// URLs are allowed');
-  const host = url.hostname.replace(/^\[|\]$/g, '');
-  // Before the credentials check, so a public instance answers every plain http:// URL the same way.
-  if (!privateHosts && plain) return refuse('plain_http_not_allowed', 'plain http', host);
-  if (url.username || url.password) return refuse('invalid_url', 'URLs with credentials are not allowed');
-  const port = urlPort(url);
-  const otherPort = port !== 443;
-  const literal = isIP(host) !== 0;
-  if (!privateHosts) {
-    if (otherPort) return refuse('port_not_allowed', 'port', host);
-    if (literal && isPrivateAddress(host)) return refuse('blocked_address', 'blocked', host);
-    return url;
-  }
-  if (literal) {
-    if (privateHosts.listsHost(host, port)) return url;
-    if (isPrivateAddress(host)) return refuse('blocked_address', 'blocked', host);
-    if (plain) return refuse('plain_http_not_allowed', 'plain http', host);
-    if (otherPort) return refuse('port_not_allowed', 'port', host);
-    return url;
-  }
-  // A name is decided by the DNS lookup, except the port of a `name:port` entry, which the lookup cannot see.
-  const ports = privateHosts.namePorts(host);
-  if (ports !== null && ports !== 'any' && !ports.includes(port))
-    return refuse('port_not_allowed', 'port', host);
-  return url;
-}
-
-/**
- * The URL-level rules of the fetch, synchronously, for early answers at save time. Throws the lasting HttpError the
- * fetch would throw for the address as written; a name is only refused when it can never load (the DNS answer
- * decides the rest).
+ * The package's checks on a URL before any connection, for early answers at save time (DashboardService). Throws the
+ * lasting HttpError the fetch would throw for the address as written; a name is only refused when it can never load
+ * (the DNS answer decides the rest, so the fetch stays the boundary).
  */
 export function checkUrl(raw: string, privateHosts: PrivateHosts | null = null): URL {
-  const checked = urlRefusal(raw, privateHosts);
-  if (checked instanceof URL) return checked;
-  throw toHttpError(checked, {
-    privateHosts: privateHosts !== null,
-    method: 'GET',
-    maxBytes: MAX_BYTES,
-    hop: 0,
-    credentials: [],
-  });
+  const checked = packageCheckUrl(raw, privateHosts);
+  if (!checked.ok)
+    throw toHttpError(checked.error, {
+      privateHosts: privateHosts !== null,
+      maxBytes: MAX_BYTES,
+      hop: 0,
+      credentials: [],
+    });
+  return new URL(raw);
 }
 
 /** What `toHttpError` knows about the request beyond the error itself. */
 export interface FailureContext {
   /** Whether the operator's list was passed: the refusals then say the host is not covered by it. */
   privateHosts: boolean;
-  /** From the layer's own call: the package's `redirect_rejected` does not say why. */
-  method: 'GET' | 'POST';
   maxBytes: number;
   /** The last hop that passed the URL checks, counted in `beforeHop`: a provider error carries no hop. */
   hop: number;
   credentials: readonly Credential[];
+}
+
+/** The `default` of the switch below: the typecheck fails when the package adds a code, the runtime stays generic. */
+function unknownCode(_code: never): HttpError {
+  return new HttpError(502, 'Request failed');
 }
 
 /**
@@ -142,11 +104,11 @@ export function toHttpError(e: unknown, ctx: FailureContext): HttpError {
   if (e instanceof SafeFetchError) {
     const lasting = e.hop === 0 && e.phase === 'url';
     const refuse = (message: string) => new HttpError(400, message, undefined, { lasting });
+    // On a redirect hop the package has already redacted from `host` the values this request sent.
     const notListed = URL_MESSAGES.notListed(e.host ?? '');
     switch (e.code) {
       case 'invalid_url':
-        // The package's three texts are patchbay's own ("Invalid URL", https only, credentials).
-        return refuse(e.message);
+        return refuse(REASON_MESSAGES[e.reason ?? 'malformed']);
       case 'plain_http_not_allowed':
         return refuse(ctx.privateHosts ? notListed : URL_MESSAGES.httpOff);
       case 'port_not_allowed':
@@ -154,7 +116,7 @@ export function toHttpError(e: unknown, ctx: FailureContext): HttpError {
       case 'blocked_address':
         return refuse(ctx.privateHosts ? notListed : URL_MESSAGES.privateOff);
       case 'redirect_rejected':
-        return new HttpError(502, ctx.method === 'POST' ? URL_MESSAGES.postRedirect : REDIRECT_REFUSED);
+        return new HttpError(502, REASON_MESSAGES[e.reason ?? 'bad_location']);
       case 'too_many_redirects':
         return new HttpError(502, 'Too many redirects');
       case 'too_large':
@@ -163,8 +125,12 @@ export function toHttpError(e: unknown, ctx: FailureContext): HttpError {
         return new HttpError(502, 'Request timed out');
       case 'connect_failed':
         return new HttpError(502, 'Request failed: could not connect');
-      default:
+      case 'aborted':
+      case 'connection_lost':
+      case 'failed':
         return new HttpError(502, 'Request failed');
+      default:
+        return unknownCode(e.code);
     }
   }
   // By code, as the package recommends: a second copy of its classes would fail `instanceof`.
@@ -281,7 +247,6 @@ export interface FetchedText {
 
 interface Outbound {
   init: RequestInit;
-  method: 'GET' | 'POST';
   credentials: readonly Credential[];
   privateHosts: PrivateHosts | null;
   maxBytes: number;
@@ -319,7 +284,6 @@ async function fetchText(raw: string, request: Outbound): Promise<FetchedText> {
   } catch (e) {
     const err = toHttpError(e, {
       privateHosts: request.privateHosts !== null,
-      method: request.method,
       maxBytes: request.maxBytes,
       hop: Math.max(0, hops - 1),
       credentials: request.credentials,
@@ -354,7 +318,6 @@ export async function safeFetchJson(raw: string, options: SafeFetchOptions = {})
   if (body !== undefined) headers['content-type'] = 'application/json';
   const { text } = await fetchText(raw, {
     init: { method, headers, ...(body !== undefined ? { body } : {}) },
-    method,
     credentials: options.credentials ?? [],
     privateHosts: options.privateHosts ?? null,
     maxBytes: options.maxBytes ?? MAX_BYTES,
@@ -380,7 +343,6 @@ export async function safeFetchText(
 ): Promise<FetchedText> {
   return fetchText(raw, {
     init: { method: 'GET', headers: { accept: options.accept } },
-    method: 'GET',
     credentials: [],
     privateHosts: options.privateHosts ?? null,
     maxBytes: MAX_BYTES,

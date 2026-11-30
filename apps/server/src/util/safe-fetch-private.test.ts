@@ -142,8 +142,7 @@ describe('fetching from a listed address for real', () => {
   it('refuses a malformed redirect location with a 502', async () => {
     await expect(safeFetchJson(`${api.origin}/to-malformed`, { privateHosts: local })).rejects.toMatchObject({
       status: 502,
-      message:
-        'The address redirected to an address Patchbay does not follow (an invalid address, or from https:// to http://), so the request was stopped.',
+      message: URL_MESSAGES.badRedirect,
       lasting: false,
     });
   });
