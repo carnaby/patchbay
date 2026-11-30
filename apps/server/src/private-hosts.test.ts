@@ -58,6 +58,12 @@ beforeAll(async () => {
       );
       return;
     }
+    if (req.url === '/api/redirect-unknown') {
+      // A name the list does not mention, which does not resolve either.
+      res.writeHead(302, { location: 'http://not-listed.invalid:1/' });
+      res.end();
+      return;
+    }
     if (req.url === '/api/redirect-nas') {
       // A listed name on a port the list does not give it.
       res.writeHead(302, { location: 'http://nas.lan:1/' });
@@ -677,6 +683,13 @@ describe('ALLOW_PRIVATE_HOSTS with port entries', () => {
         datasets: [
           ...doc.datasets,
           { ...home('https://media.lan/api'), id: 'stored', transforms: [], refreshSec: 0, accumulate: 0 },
+          {
+            ...home(`http://127.0.0.1:${port}/api/redirect-unknown`),
+            id: 'unknown',
+            transforms: [],
+            refreshSec: 0,
+            accumulate: 0,
+          },
         ],
       } as never,
       { kind: 'anonymous', label: 'test' },
@@ -688,17 +701,23 @@ describe('ALLOW_PRIVATE_HOSTS with port entries', () => {
       headers: admin.headers,
     });
     expect(published.status).toBe(200);
-    for (const [id, host] of [
-      ['stored', 'media.lan'],
-      ['home', 'nas.lan'],
+    const seen: Record<string, unknown> = {};
+    for (const [id, message] of [
+      ['stored', URL_MESSAGES.notListed('media.lan')],
+      // After a redirect, a listed name on another port and a name nobody lists read the same.
+      ['home', URL_MESSAGES.redirectRefused],
+      ['unknown', URL_MESSAGES.redirectRefused],
     ] as const) {
       const res = await ports.call(`/api/dashboards/${admin.id}/data/${id}`);
       expect(res.status, JSON.stringify(res.json)).toBe(200);
-      expect(res.json.error, id).toBe(URL_MESSAGES.notListed(host));
+      expect(res.json.error, id).toBe(message);
+      const { datasetId: _id, fetchedAt: _at, ...rest } = res.json;
+      seen[id] = rest;
       for (const secret of ['3000', '5000', '8096', 'media.lan:', 'nas.lan:', 'only for port']) {
         expect(JSON.stringify(res.json), `${id} ${secret}`).not.toContain(secret);
       }
     }
+    expect(seen.home).toEqual(seen.unknown);
   });
 
   it('creates a secret only for a listed port', async () => {

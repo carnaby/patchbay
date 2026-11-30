@@ -15,6 +15,7 @@ import {
   type HopContext,
   checkUrl as packageCheckUrl,
   SafeFetchError,
+  type SafeFetchErrorCode,
   type SafeFetchErrorReason,
   safeFetch,
 } from '@carnaby/safe-fetch';
@@ -46,6 +47,8 @@ export const URL_MESSAGES = {
     'The API answered the POST with a redirect to another address; Patchbay does not resend the body. Use the final address.',
   badRedirect: 'The API redirected to an address that is not valid, so the request was stopped.',
   downgrade: 'The address redirected from https:// to http://, so the request was stopped.',
+  redirectRefused:
+    'The API redirected to an address this server does not fetch from, so the request was stopped.',
 } as const;
 
 /**
@@ -96,6 +99,16 @@ export function checkUrl(
   return new URL(raw);
 }
 
+/** Refusals of a redirect target, and failures to reach one, that would tell the list apart. */
+const REDIRECT_TARGET_CODES: ReadonlySet<SafeFetchErrorCode> = new Set([
+  'invalid_url',
+  'plain_http_not_allowed',
+  'port_not_allowed',
+  'blocked_address',
+  'connect_failed',
+  'failed',
+]);
+
 /** What `toHttpError` knows about the request beyond the error itself. */
 export interface FailureContext {
   /** Whether the operator's list was passed: the refusals then say the host is not covered by it. */
@@ -132,6 +145,10 @@ function unknownCode(_code: never): HttpError {
 export function toHttpError(e: unknown, ctx: FailureContext): HttpError {
   if (e instanceof HttpError) return e;
   if (e instanceof SafeFetchError) {
+    // After a redirect the address is the upstream's choice and the reader may be any viewer: whether it is refused by
+    // the list, by its DNS answer or cannot be reached reads the same, so a redirect cannot probe the list.
+    if (e.hop > 0 && REDIRECT_TARGET_CODES.has(e.code))
+      return new HttpError(502, URL_MESSAGES.redirectRefused);
     const lasting = e.hop === 0 && e.phase === 'url';
     const refuse = (message: string) => new HttpError(400, message, undefined, { lasting });
     // On a redirect hop the package has already redacted from `host` the values this request sent.

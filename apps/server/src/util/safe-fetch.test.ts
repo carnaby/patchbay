@@ -111,13 +111,13 @@ describe('toHttpError', () => {
     }
   });
 
-  it('invalid_url on a redirect target: 400, transient', () => {
+  it('invalid_url on a redirect target: the redirect sentence, transient', () => {
     expect(
       toHttpError(
         new SafeFetchError('invalid_url', 'a package message', { hop: 1, phase: 'url', reason: 'scheme' }),
         { ...ctx, hop: 1 },
       ),
-    ).toMatchObject({ status: 400, message: 'Only https:// URLs are allowed', lasting: false });
+    ).toMatchObject({ status: 502, message: URL_MESSAGES.redirectRefused, lasting: false });
   });
 
   it('has its own text for every code and every reason the package can report', () => {
@@ -133,7 +133,9 @@ describe('toHttpError', () => {
       const code = ['bad_location', 'downgrade', 'method'].includes(reason)
         ? 'redirect_rejected'
         : 'invalid_url';
-      const e = toHttpError(new SafeFetchError(code, 'x', { hop: 1, phase: 'url', reason }), ctx);
+      // On the address as written: after a redirect every refused address reads the same.
+      const hop = code === 'invalid_url' ? 0 : 1;
+      const e = toHttpError(new SafeFetchError(code, 'x', { hop, phase: 'url', reason }), ctx);
       expect(e.message, reason).not.toBe('Request failed');
       texts.add(e.message);
     }
@@ -340,6 +342,31 @@ describe('toHttpError', () => {
         lasting: true,
       });
     }
+  });
+
+  it('answers every refusal of an address after a redirect with one sentence, which tells the list nothing', () => {
+    const answers = new Set<string>();
+    for (const privateHosts of [false, true]) {
+      for (const code of [
+        'invalid_url',
+        'plain_http_not_allowed',
+        'port_not_allowed',
+        'blocked_address',
+        'connect_failed',
+        'failed',
+      ] as const) {
+        for (const phase of ['url', 'dns', 'connect'] as const) {
+          const e = toHttpError(
+            new SafeFetchError(code, 'x', { hop: 1, phase, host: 'nas.lan', reason: 'scheme' }),
+            { ...ctx, privateHosts, hop: 1 },
+          );
+          answers.add(JSON.stringify([e.status, e.message, e.lasting]));
+        }
+      }
+    }
+    expect([...answers]).toEqual([JSON.stringify([502, URL_MESSAGES.redirectRefused, false])]);
+    // On the address as written nothing changes: the editor needs to know what to fix.
+    expect(toHttpError(fail('port_not_allowed'), ctx).message).toBe(URL_MESSAGES.portOff);
   });
 
   it('names the ports a host is listed with only to an editor, and only for a URL on another port', () => {
@@ -821,11 +848,8 @@ describe('the layer against a fake upstream', () => {
       dnsResolver: fakeResolver(['10.9.9.9']),
     }).catch((x: unknown) => x);
     expect(e).toBeInstanceOf(HttpError);
-    expect(e).toMatchObject({
-      status: 400,
-      lasting: false,
-      message: URL_MESSAGES.notListed(`${echoHost.value}.example`),
-    });
+    // After a redirect no refused address is named at all, so nothing can be confirmed by its spelling.
+    expect(e).toMatchObject({ status: 502, lasting: false, message: URL_MESSAGES.redirectRefused });
     // The same redirect of a request that sends the value stops at the binding and never names the host.
     const own = await safeFetchJson(`${api.origin}/to-echo-host`, {
       credentials: [credential],

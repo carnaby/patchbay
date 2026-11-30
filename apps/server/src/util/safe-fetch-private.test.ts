@@ -121,19 +121,15 @@ describe('fetching from a listed address for real', () => {
     );
   });
 
-  it('stops a redirect to an address the list does not cover, as a transient refusal', async () => {
-    for (const [path, host] of [
-      ['/to-other', '127.0.0.2'],
-      ['/to-metadata', '169.254.169.254'],
-      ['/to-unlisted-lan', '192.168.2.1'],
-    ] as const) {
+  it('stops a redirect to an address the list does not cover, as a transient refusal that names no address', async () => {
+    for (const path of ['/to-other', '/to-metadata', '/to-unlisted-lan']) {
       // The upstream chose that address and may choose another.
       await expect(
         safeFetchJson(`${api.origin}${path}`, { privateHosts: local }),
         path,
       ).rejects.toMatchObject({
-        status: 400,
-        message: URL_MESSAGES.notListed(host),
+        status: 502,
+        message: URL_MESSAGES.redirectRefused,
         lasting: false,
       });
     }

@@ -33,6 +33,9 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
     them.
   - A secret whose stored value is damaged can be repaired by replacing its value.
   - Transport failures say `Request failed` or `Request failed: could not connect`.
+  - An address an API redirects to that is refused or cannot be reached always gets the same answer ("The API
+    redirected to an address this server does not fetch from"), so a redirect cannot be used to probe
+    `ALLOW_PRIVATE_HOSTS`.
   - A secret cannot be bound to a private address the server could never reach (one `ALLOW_PRIVATE_HOSTS` does not
     cover, or any private address on a server without the list).
   - After a key change, the startup log says why secrets cannot be decrypted (a key that is not configured, a row
