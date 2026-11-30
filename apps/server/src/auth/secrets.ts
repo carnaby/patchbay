@@ -14,10 +14,11 @@
 import {
   type HttpSecretBinding,
   type Keyring,
+  REKEY_UNREADABLE_REASONS,
+  type RekeyUnreadableReason,
   rekeyRows,
   SecretResolver,
   type SecretStore,
-  SecretUnreadableError,
   secretRowAad,
   type SecretRow as VaultSecretRow,
 } from '@carnaby/vault';
@@ -110,24 +111,21 @@ export function aadFor(row: VaultSecretRow): string {
   });
 }
 
-/**
- * The AAD of a row, or null when the builder refuses one of its fields (a control character, which only a
- * hand-edited database can hold). Such a row can never be opened, so it counts as undecryptable like a damaged one,
- * instead of stopping the startup rotation or failing a request with the builder's own error.
- */
-function aadOrNull(row: VaultSecretRow): string | null {
-  try {
-    return aadFor(row);
-  } catch {
-    return null;
-  }
-}
+/** What each `rekeyRows` reason means to an operator reading the startup log; a new reason fails the typecheck. */
+const UNREADABLE_REASONS: Record<RekeyUnreadableReason, string> = {
+  unknown_key: 'sealed with a key that is not configured',
+  not_openable: 'damaged or changed in the database',
+  bad_row: 'with a binding the database should not hold',
+};
 
-/** `aadFor` for the resolver: a refused row surfaces as the vault's own "cannot be decrypted" error. */
-function resolverAad(row: VaultSecretRow): string {
-  const aad = aadOrNull(row);
-  if (aad === null) throw new SecretUnreadableError(row.ref);
-  return aad;
+/** The rows the startup rotation left alone, counted by reason; empty when there are none. Never names a row. */
+export function unreadableSummary(
+  unreadable: readonly { id: string; reason: RekeyUnreadableReason }[],
+): string {
+  return REKEY_UNREADABLE_REASONS.flatMap((reason) => {
+    const n = unreadable.filter((r) => r.reason === reason).length;
+    return n === 0 ? [] : [`${n} ${UNREADABLE_REASONS[reason]}`];
+  }).join(', ');
 }
 
 export class Secrets {
@@ -261,16 +259,17 @@ export class Secrets {
 
   /** The only way to a value: decrypts on every use, from the owner's row, for a target inside its binding. */
   resolverFor(ownerId: string): SecretResolver<SecretUse> {
-    return new SecretResolver({ store: this.storeFor(ownerId), keyring: this.keyring, aadFor: resolverAad });
+    return new SecretResolver({ store: this.storeFor(ownerId), keyring: this.keyring, aadFor });
   }
 
   /**
    * Re-seals every row sealed with a previous key under the current one, in one transaction. Rows no configured key
-   * can open are left untouched (their owners can replace the value) and counted. `BEGIN IMMEDIATE` takes the write
-   * lock before the read, so a value replaced by another connection meanwhile is not overwritten with a stale one.
+   * can open are left untouched (their owners can replace the value) and returned with the reason. `BEGIN IMMEDIATE`
+   * takes the write lock before the read, so a value replaced by another connection meanwhile is not overwritten with
+   * a stale one.
    */
-  rotate(): { resealed: number; undecryptable: number } {
-    if (!this.keyring) return { resealed: 0, undecryptable: 0 };
+  rotate(): { resealed: number; unreadable: { id: string; reason: RekeyUnreadableReason }[] } {
+    if (!this.keyring) return { resealed: 0, unreadable: [] };
     const keyring = this.keyring;
     const update = this.db.prepare('UPDATE secrets SET key_id = ?, sealed = ? WHERE id = ?');
     this.db.exec('BEGIN IMMEDIATE');
@@ -280,15 +279,10 @@ export class Secrets {
           .prepare('SELECT * FROM secrets WHERE key_id != ?')
           .all(keyring.currentKeyId) as unknown as SecretRow[]
       ).map(vaultRow);
-      // `rekeyRows` lets an AAD builder error abort the whole batch; such a row is only undecryptable.
-      const openable = stale.filter((row) => aadOrNull(row) !== null);
-      const { updated, unreadable } = rekeyRows(openable, keyring, aadFor);
+      const { updated, unreadable } = rekeyRows(stale, keyring, aadFor);
       for (const { id, keyId, sealed } of updated) update.run(keyId, sealed, id);
       this.db.exec('COMMIT');
-      return {
-        resealed: updated.length,
-        undecryptable: unreadable.length + stale.length - openable.length,
-      };
+      return { resealed: updated.length, unreadable: unreadable.map(({ id, reason }) => ({ id, reason })) };
     } catch (e) {
       this.db.exec('ROLLBACK');
       throw e;

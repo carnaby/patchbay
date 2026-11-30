@@ -5,7 +5,7 @@ import { type Context, Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { createMiddleware } from 'hono/factory';
 import { secureHeaders } from 'hono/secure-headers';
-import { Secrets } from './auth/secrets.ts';
+import { Secrets, unreadableSummary } from './auth/secrets.ts';
 import { SCOPES, Tokens } from './auth/tokens.ts';
 import { Users } from './auth/users.ts';
 import type { Config } from './config.ts';
@@ -87,8 +87,10 @@ export async function createDeps(config: Config, overrides: DepsOverrides = {}):
   const rotated = secrets.rotate();
   if (rotated.resealed)
     console.log(`[patchbay] re-encrypted ${rotated.resealed} secrets with the current SECRETS_KEY`);
-  if (rotated.undecryptable) {
-    console.warn(`[patchbay] ${rotated.undecryptable} secrets cannot be decrypted with the configured keys`);
+  if (rotated.unreadable.length) {
+    console.warn(
+      `[patchbay] ${rotated.unreadable.length} secrets cannot be decrypted with the configured keys (${unreadableSummary(rotated.unreadable)})`,
+    );
   }
   // DataService is built before DashboardService, which decides about credentials, so the resolver is bound late.
   let dashboards: DashboardService | undefined;

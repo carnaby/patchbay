@@ -18,7 +18,7 @@ import { assertAadBound } from '@carnaby/vault/testing';
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../config.ts';
 import { type DB, openDatabase } from '../db.ts';
-import { aadFor, SECRET_AAD_LABEL, SECRETS_KEY_ID_LABEL, Secrets } from './secrets.ts';
+import { aadFor, SECRET_AAD_LABEL, SECRETS_KEY_ID_LABEL, Secrets, unreadableSummary } from './secrets.ts';
 import { Users } from './users.ts';
 
 const key = () => randomBytes(32);
@@ -271,8 +271,8 @@ describe('Secrets storage', () => {
     const b = secrets.create(alice.id, { ...input, name: 'Other' }, 'value-b-123');
     const sealedBefore = raw(db, a.id).sealed;
     const rotating = new Secrets(db, ring(keyB, [keyA]));
-    expect(rotating.rotate()).toEqual({ resealed: 2, undecryptable: 0 });
-    expect(rotating.rotate()).toEqual({ resealed: 0, undecryptable: 0 });
+    expect(rotating.rotate()).toEqual({ resealed: 2, unreadable: [] });
+    expect(rotating.rotate()).toEqual({ resealed: 0, unreadable: [] });
     const keyIds = db.prepare('SELECT DISTINCT key_id FROM secrets').all() as { key_id: string }[];
     expect(keyIds).toEqual([{ key_id: secretsKeyId(keyB, SECRETS_KEY_ID_LABEL) }]);
     const resealed = raw(db, a.id);
@@ -299,7 +299,10 @@ describe('Secrets storage', () => {
     db.prepare('UPDATE secrets SET sealed = ? WHERE id = ?').run(parts.join('.'), damaged.id);
     const before = raw(db, damaged.id);
     const rotating = new Secrets(db, ring(keyB, [keyA]));
-    expect(rotating.rotate()).toEqual({ resealed: 1, undecryptable: 1 });
+    expect(rotating.rotate()).toEqual({
+      resealed: 1,
+      unreadable: [{ id: damaged.id, reason: 'not_openable' }],
+    });
     expect(raw(db, damaged.id)).toEqual(before);
     expect(raw(db, good.id).key_id).toBe(secretsKeyId(keyB, SECRETS_KEY_ID_LABEL));
     await expect(resolve(rotating, alice.id, damaged.id)).rejects.toBeInstanceOf(SecretUnreadableError);
@@ -311,7 +314,7 @@ describe('Secrets storage', () => {
     const a = secrets.create(alice.id, input, 'value-a-123');
     const before = raw(db, a.id);
     const fresh = new Secrets(db, ring(key()));
-    expect(fresh.rotate()).toEqual({ resealed: 0, undecryptable: 1 });
+    expect(fresh.rotate()).toEqual({ resealed: 0, unreadable: [{ id: a.id, reason: 'unknown_key' }] });
     expect(raw(db, a.id)).toEqual(before);
     await expect(resolve(fresh, alice.id, a.id)).rejects.toBeInstanceOf(SecretUnreadableError);
     expect(fresh.info(alice.id, a.id)?.name).toBe('Shop');
@@ -370,12 +373,28 @@ describe('Secrets storage', () => {
     db.prepare("UPDATE secrets SET param_name = 'X-Api-Key\u0001' WHERE id = ?").run(bad.id);
     const before = raw(db, bad.id);
     const rotating = new Secrets(db, ring(keyB, [keyA]));
-    expect(rotating.rotate()).toEqual({ resealed: 1, undecryptable: 1 });
+    expect(rotating.rotate()).toEqual({ resealed: 1, unreadable: [{ id: bad.id, reason: 'bad_row' }] });
     expect(raw(db, bad.id)).toEqual(before);
     expect(raw(db, good.id).key_id).toBe(secretsKeyId(keyB, SECRETS_KEY_ID_LABEL));
     await expect(
       rotating.resolverFor(alice.id).resolveForHttp(bad.id, 'https://api.example.com/v1/orders', use),
     ).rejects.toBeInstanceOf(SecretUnreadableError);
+  });
+
+  it('says in the startup log why rows stay unreadable, counted by reason', () => {
+    expect(unreadableSummary([])).toBe('');
+    expect(
+      unreadableSummary([
+        { id: 'sec_a', reason: 'unknown_key' },
+        { id: 'sec_b', reason: 'unknown_key' },
+        { id: 'sec_c', reason: 'not_openable' },
+        { id: 'sec_d', reason: 'bad_row' },
+      ]),
+    ).toBe(
+      '2 sealed with a key that is not configured, 1 damaged or changed in the database, 1 with a binding the database should not hold',
+    );
+    // Never the ids: the count is what the operator acts on, the owners see their own secrets.
+    expect(unreadableSummary([{ id: 'sec_secret_id', reason: 'bad_row' }])).not.toContain('sec_');
   });
 
   it('lists and deletes without a key, but cannot seal', async () => {
@@ -386,7 +405,7 @@ describe('Secrets storage', () => {
     expect(off.list(alice.id).map((s) => s.id)).toEqual([created.id]);
     await expect(resolve(off, alice.id, created.id)).rejects.toBeInstanceOf(SecretsDisabledError);
     expect(() => off.create(alice.id, { ...input, name: 'x' }, 'value-x-123')).toThrow(/turned off/);
-    expect(off.rotate()).toEqual({ resealed: 0, undecryptable: 0 });
+    expect(off.rotate()).toEqual({ resealed: 0, unreadable: [] });
     expect(off.remove(alice.id, created.id)).toBe(true);
   });
 

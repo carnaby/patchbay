@@ -2305,7 +2305,9 @@ describe('canary', () => {
       envs.length = 0;
       const lost = await new Env(c.dir).start({ SECRETS: 'users', SECRETS_KEY: key() });
       envs.push(lost);
-      expect(logs.join('\n')).toContain('2 secrets cannot be decrypted with the configured keys');
+      expect(logs.join('\n')).toContain(
+        '2 secrets cannot be decrypted with the configured keys (2 sealed with a key that is not configured)',
+      );
       const ownerLost = await lost.login('canary-owner@example.com');
       expect((await lost.data(dash, 'bq', ownerLost)).error).toBe(
         'Credentials could not be decrypted on this server.',
