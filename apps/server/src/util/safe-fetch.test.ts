@@ -4,6 +4,7 @@
  * tested in kit. Every upstream is a fake server on 127.0.0.1, reached with `127.0.0.1` listed; names resolve through
  * `fakeResolver`, never through real DNS.
  */
+import { randomBytes } from 'node:crypto';
 import {
   type CredentialProvider,
   parsePrivateHosts,
@@ -20,7 +21,7 @@ import {
   staticHttpCredential,
 } from '@carnaby/vault';
 import { createCanary, type FakeServer, fakeResolver, startFakeServer } from '@carnaby/vault/testing';
-import { CREDENTIAL_ERRORS } from '@patchbay/core';
+import { CREDENTIAL_ERRORS, MAX_SECRETS_PER_SOURCE, SECRET_VALUE_MAX } from '@patchbay/core';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { HttpError } from './errors.ts';
 
@@ -409,6 +410,8 @@ describe('the layer against a fake upstream', () => {
   const loopbackDns = fakeResolver(['127.0.0.1']);
   const ANSWER = { data: { viewer: { login: 'octo' } } };
   const echoHost = createCanary('echo');
+  const REPETITIVE_LENGTH = 1024 * 1024;
+  const REPETITIVE_BODY = JSON.stringify({ items: [{ s: 'a'.repeat(REPETITIVE_LENGTH) }] });
   let api: FakeServer;
 
   const json = (res: import('node:http').ServerResponse, status: number, body: unknown) => {
@@ -433,6 +436,11 @@ describe('the layer against a fake upstream', () => {
             'content-type': name === 'upperTypeRaw' ? 'application/JSON' : 'application/json',
           });
           return res.end(name === 'exponent' ? echo : JSON.stringify({ items: [{ echo }] }));
+        }
+        if (req.url === '/repetitive') {
+          // About 1 MB of one letter: the text over which a search that backs up on a repetitive value slows down.
+          res.writeHead(200, { 'content-type': 'application/json' });
+          return res.end(REPETITIVE_BODY);
         }
         if (req.url === '/two-spellings') {
           // Each credential echoed in its own spelling: the bearer in escaped JSON, the key as an exponent.
@@ -576,6 +584,53 @@ describe('the layer against a fake upstream', () => {
       };
       expect(plain.items[0]!.echo, name).not.toBe(R);
     }
+  });
+
+  it('searches a body for repetitive values of the longest length as fast as for random ones', async () => {
+    // One letter with another near its start: 0.1.1's search backed up over every letter of a body of that letter,
+    // seconds for 1 MB against milliseconds for random values. 0.1.2 searches in one linear pass whatever the values.
+    const shaped = [0, 1, 2].map((i) => `${'a'.repeat(i + 1)}b${'a'.repeat(SECRET_VALUE_MAX - i - 2)}`);
+    const random = [0, 1, 2].map(() =>
+      randomBytes(SECRET_VALUE_MAX).toString('base64url').slice(0, SECRET_VALUE_MAX),
+    );
+    // As many as a source may use, each in its own header.
+    expect(shaped).toHaveLength(MAX_SECRETS_PER_SOURCE);
+    const header = (i: number, value: string): Credential => ({
+      id: `sec_GGGGGGGGGGGGGGG${i}`,
+      revision: 1,
+      label: `${api.origin}/`,
+      provider: staticHttpCredential({
+        ref: `sec_GGGGGGGGGGGGGGG${i}`,
+        value,
+        rememberValues: false,
+        binding: {
+          kind: 'http',
+          origin: api.origin,
+          pathPrefix: '/',
+          placement: 'header',
+          paramName: `X-Key-${i}`,
+        },
+      }),
+    });
+    const time = async (values: string[]) => {
+      const started = performance.now();
+      const got = (await safeFetchJson(`${api.origin}/repetitive`, {
+        credentials: values.map((value, i) => header(i, value)),
+        privateHosts: local,
+      })) as { items: { s: string }[] };
+      const ms = performance.now() - started;
+      expect(got.items[0]!.s).toHaveLength(REPETITIVE_LENGTH);
+      return ms;
+    };
+    // The first request builds what the package keeps per process and opens the connection. The faster of two runs
+    // each, so one pause of a loaded runner does not decide.
+    await time(random);
+    const randomMs = Math.min(await time(random), await time(random));
+    const shapedMs = Math.min(await time(shaped), await time(shaped));
+    // A generous factor and floor keep a loaded runner green; the backing-up search (about 2 s here) is far past both.
+    expect(shapedMs, `shaped ${shapedMs.toFixed(0)} ms, random ${randomMs.toFixed(0)} ms`).toBeLessThan(
+      20 * randomMs + 250,
+    );
   });
 
   it('redacts the values of every credential of the request, each in its own spelling', async () => {
