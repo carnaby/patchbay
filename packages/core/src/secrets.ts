@@ -34,8 +34,8 @@ export type SecretMode = 'off' | 'admins' | 'users';
 export const MAX_SECRETS_PER_SOURCE = 3;
 export const MAX_SECRETS_PER_USER = 20;
 /**
- * Lower than the package's own limit (4096): every response is searched for each value a request sent,
- * and that search slows with the length of the value. API keys and tokens fit easily.
+ * Lower than the package's own limit (4096): every response is searched for the values a request sent, and
+ * preparing that search costs in proportion to their length. API keys and tokens fit easily.
  */
 export const SECRET_VALUE_MAX = 2048;
 

@@ -322,8 +322,9 @@ after every step.
   resource (RFC 8707), rotating refresh tokens with reuse detection, consent screen, revocable connections.
   Tokens are stored as SHA-256 hashes; data source secrets are encrypted with AES-256-GCM and never readable.
 - Secrets for HTTP sources are bound to an origin and path prefix (checked on every request hop, redirects included),
-  resolved only against the dashboard owner's secrets, never accepted on anonymous dashboards, and echoed values are
-  redacted from data. Agents can use but never read, create or change them, and cannot publish data fetched with them.
+  resolved only against the dashboard owner's secrets, never accepted on anonymous dashboards, and values an API echoes
+  back are redacted from data in common spellings (a defence in depth, not a guarantee; see
+  [architecture](guide/architecture.md)). Agents can use but never read, create or change them, and cannot publish data fetched with them.
 - Cookie writes require a same-origin `Origin`; strict CSP; rate limits per IP (IPv6 per /64, new dashboards and
   OAuth registrations per /56) and per user; `DEV_LOGIN` refuses to start unless `PUBLIC_URL` is localhost.
 - User-supplied URLs: HTTPS only, IANA special-purpose ranges blocked (IPv6 only within global unicast), including IPv6

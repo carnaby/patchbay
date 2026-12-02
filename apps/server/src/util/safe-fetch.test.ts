@@ -623,10 +623,15 @@ describe('the layer against a fake upstream', () => {
       return ms;
     };
     // The first request builds what the package keeps per process and opens the connection. The faster of two runs
-    // each, so one pause of a loaded runner does not decide.
+    // each, interleaved, so one pause of a loaded runner does not land on one side only.
     await time(random);
-    const randomMs = Math.min(await time(random), await time(random));
-    const shapedMs = Math.min(await time(shaped), await time(shaped));
+    const runs = { random: [] as number[], shaped: [] as number[] };
+    for (let round = 0; round < 2; round += 1) {
+      runs.random.push(await time(random));
+      runs.shaped.push(await time(shaped));
+    }
+    const randomMs = Math.min(...runs.random);
+    const shapedMs = Math.min(...runs.shaped);
     // A generous factor and floor keep a loaded runner green; the backing-up search (about 2 s here) is far past both.
     expect(shapedMs, `shaped ${shapedMs.toFixed(0)} ms, random ${randomMs.toFixed(0)} ms`).toBeLessThan(
       20 * randomMs + 250,

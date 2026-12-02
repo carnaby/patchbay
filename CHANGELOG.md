@@ -25,8 +25,8 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
     `@carnaby/safe-fetch` 0.1.2 documents, searched in time linear in the response: as sent in any letter case,
     URL-encoded once, JSON-escaped once (one level more inside a string of a JSON body), URL-encoded inside
     JSON-escaped text, as base64, and a digits-only value as a number in another notation. An echo is replaced in
-    place and the rest of the text stays readable, unless a sent value holds `%` or a backslash: then the whole string
-    goes. Not caught: nested or repeated encodings (a value encoded twice or more), a digits-only value in exponent
+    place and the rest of the text stays readable, unless it is base64 or a sent value holds `%` or a backslash: then
+    the whole string goes. Not caught: nested or repeated encodings (a value encoded twice or more), a digits-only value in exponent
     notation inside a string, a partial echo (the last four characters, say), a hash or any other transformation. A
     response whose redaction breaks its JSON fails as not valid JSON instead.
   - When an editor who may use `ALLOW_PRIVATE_HOSTS` saves a URL whose host the list names only with other ports, the
