@@ -221,12 +221,13 @@ tables, the owner and the row cap), so a burst of viewers costs one run of the c
   `util/safe-fetch.ts` over `@carnaby/safe-fetch`) keeps every SSRF rule, checks each secret's origin and path-prefix
   binding on every hop (a redirect elsewhere stops the
   request), adds the header or query parameter to that hop only, and redacts echoed values from the response body text
-  before patchbay parses it. Patchbay then searches the parsed values once more with the values that request sent
-  (`util/echo-redaction.ts`), for spellings the raw text hides: escapes undone up to four levels beyond the package's
-  one (JSON documents kept as strings, also URL-encoded), a digits-only value in exponent notation or rounded past
-  2^53. Strings over 64 kB, and those past the first 1 MB of strings with nested escapes, are searched only as they are:
-  the package's substring search costs the string's length times the value's for every form. It only reads the parsed
-  value and copies it when something matched.
+  before patchbay parses it. The package's spellings are bounded on purpose and documented in its README ("What is
+  redacted"): the value as it is in any case, URL-encoded once, JSON-escaped once (one level more inside a string of a
+  JSON body), URL-encoded inside JSON-escaped text, base64, and a digits-only value as a number. A value encoded twice
+  or more, a digits-only value in exponent notation inside a string and a partial echo pass through. Patchbay adds no
+  search of its own, so the package is the one place that bound is kept; its search is linear in the body whatever
+  the values look like. An echo is replaced in place (one in base64 takes its whole string), unless a sent value holds
+  `%` or a backslash: then each echo replaces its whole string.
   Errors quote the document's URL, never the request. The HTTP cache key includes the owner, secret id and revision,
   so a public dataset never gets a secret-backed response, two users never share one, and replacing a value
   invalidates at once. Values are decrypted per request and never reach pipeline workers, which only see rows.

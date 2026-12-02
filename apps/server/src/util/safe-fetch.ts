@@ -12,7 +12,6 @@
 import {
   type CredentialProvider,
   type DnsResolver,
-  type HopContext,
   type PrivateHosts,
   checkUrl as packageCheckUrl,
   SafeFetchError,
@@ -22,7 +21,6 @@ import {
 } from '@carnaby/safe-fetch';
 import { isSecretError } from '@carnaby/vault';
 import { CREDENTIAL_ERRORS } from '@patchbay/core';
-import { redactSentEchoes } from './echo-redaction.ts';
 import { HttpError, lastingError } from './errors.ts';
 import { jsonShapeProblem, MAX_JSON_DEPTH } from './json-shape.ts';
 import { USER_AGENT } from './version.ts';
@@ -300,11 +298,6 @@ export interface FetchedText {
   url: string;
 }
 
-/** A fetched body with the credential values its request sent, on any hop; never kept beyond the request. */
-interface Fetched extends FetchedText {
-  sent: readonly string[];
-}
-
 interface Outbound {
   init: RequestInit;
   credentials: readonly Credential[];
@@ -321,19 +314,13 @@ interface Outbound {
  * request sent. Never the vault's process-wide redaction (`sanitize`): it would replace a value another request sent,
  * and so confirm a guess of it to whoever chose the redirect target.
  */
-async function fetchText(raw: string, request: Outbound): Promise<Fetched> {
+async function fetchText(raw: string, request: Outbound): Promise<FetchedText> {
   let hops = 0;
   let finalUrl = raw;
-  const sent = new Set<string>();
   try {
     const response = await safeFetch(raw, request.init, {
       privateHosts: request.privateHosts,
-      // Each value a provider hands out is attached to its hop, so this request has sent it.
-      credentials: request.credentials.map(({ provider }) => async (url: URL, hop: HopContext) => {
-        const credential = await provider(url, hop);
-        sent.add(credential.value);
-        return credential;
-      }),
+      credentials: request.credentials.map((c) => c.provider),
       // Called once per hop, before its credentials: the copy never carries a query secret.
       beforeHop: async (url) => {
         hops += 1;
@@ -351,7 +338,7 @@ async function fetchText(raw: string, request: Outbound): Promise<Fetched> {
     }
     const text = await response.text();
     const contentType = (response.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
-    return { text, contentType, url: finalUrl, sent: [...sent] };
+    return { text, contentType, url: finalUrl };
   } catch (e) {
     throw toHttpError(e, {
       privateHosts: request.privateHosts !== null,
@@ -377,10 +364,11 @@ function parseJson(text: string, maxValues = Number.POSITIVE_INFINITY): unknown 
 
 /**
  * Fetches JSON from an untrusted, user-supplied URL with SSRF protection, optionally with credentials. The package
- * redacts echoes of a credential in the raw body, keeping a JSON body valid JSON whatever its content type; the parsed
- * values are searched again with the values this request sent (`redactSentEchoes`), for spellings that pass misses:
- * deeper encodings and a digits-only value as a number in another notation. Where a redaction breaks the JSON the
- * request fails ("not valid JSON"), it never shows the value.
+ * redacts echoes of the values this request sent in the raw body, keeping a JSON body valid JSON whatever its content
+ * type, in the bounded set of spellings its README documents ("What is redacted"): a value encoded twice or more, a
+ * partial echo or a digits-only value in exponent notation inside a string passes through. Patchbay adds no search of
+ * its own on purpose: the package is the one place that bound is kept. Where a redaction breaks the JSON the request
+ * fails ("not valid JSON"), it never shows the value.
  */
 export async function safeFetchJson(raw: string, options: SafeFetchOptions = {}): Promise<unknown> {
   const method = options.method ?? 'GET';
@@ -388,7 +376,7 @@ export async function safeFetchJson(raw: string, options: SafeFetchOptions = {})
   // Only a body gets a content type: an empty POST and a GET are sent exactly as before.
   const body = method === 'POST' && options.body !== undefined ? JSON.stringify(options.body) : undefined;
   if (body !== undefined) headers['content-type'] = 'application/json';
-  const { text, sent } = await fetchText(raw, {
+  const { text } = await fetchText(raw, {
     init: { method, headers, ...(body !== undefined ? { body } : {}) },
     credentials: options.credentials ?? [],
     privateHosts: options.privateHosts ?? null,
@@ -397,8 +385,7 @@ export async function safeFetchJson(raw: string, options: SafeFetchOptions = {})
     timeoutMs: options.timeoutMs,
     dnsResolver: options.dnsResolver,
   });
-  const parsed = parseJson(text, options.maxValues);
-  return redactSentEchoes(parsed, sent);
+  return parseJson(text, options.maxValues);
 }
 
 /**

@@ -144,7 +144,7 @@ function answerApi(req: IncomingMessage, res: ServerResponse) {
     case '/v1/echo-nested-upper':
     case '/v1/echo-nested-plain': {
       // A request dump stored as a JSON string, written by an encoder that escapes "/" (PHP): the value appears only
-      // as `\\\/` in the raw body, so a check of the raw text alone does not see it.
+      // as `\\\/` in the raw body, so the package finds it only by decoding the string first.
       const dump = JSON.stringify({ authorization: auth }).split('/').join('\\/');
       const type = {
         '/v1/echo-nested': 'application/json',
@@ -1032,7 +1032,8 @@ describe('credentials resolved through the vault', () => {
     for (const id of ['nested', 'upper', 'plain']) {
       const r = await env.data(dash, id, cookie);
       expect(r.error, id).toBeUndefined();
-      expect(r.table.rows, id).toEqual([{ id: 1, request: '[REDACTED]' }]);
+      // Only the value goes: the package puts the marker back where the escaped echo was.
+      expect(r.table.rows, id).toEqual([{ id: 1, request: '{"authorization":"Bearer [REDACTED]"}' }]);
       expect(leaked(r), id).toBe(false);
     }
     const n = await env.data(dash, 'number', cookie);

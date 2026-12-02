@@ -64,30 +64,31 @@ const unicode = (v: string) =>
   [...v].map((c) => `${BS}u${c.charCodeAt(0).toString(16).padStart(4, '0')}`).join('');
 
 /**
- * Spellings of an echoed value in a response, as an API's request dump might hold it. All but `upperTypeRaw` hide the
- * value from the package's check of the raw body, so only patchbay's walk over the parsed values catches them
- * (restored from the layer's own redaction tests before the package, plus the levels the re-review found).
+ * Spellings of an echoed value in a response, as an API's request dump might hold it, each inside the bound
+ * @carnaby/safe-fetch documents ("What is redacted" in its README). The fake upstream puts each in a string of a JSON
+ * body, which the package decodes first, so a JSON document kept in that string is one level it covers. Spellings past
+ * the bound (encoded twice or more, digits in exponent notation inside a string) are the package's contract to list,
+ * not this layer's: patchbay adds no search of its own.
  */
 const SPELLINGS: Record<string, (value: string) => string> = {
+  // The value as it is, under an upper-case content type: the package reads the body as JSON whatever the type.
+  upperTypeRaw: (v) => v,
+  // In another letter case, as a log that upper-cases a header line holds it.
+  upperCase: (v) => `AUTHORIZATION: BEARER ${v.toUpperCase()}`,
+  // URL-encoded once, in a logged request line.
+  urlEncoded: (v) => `GET /v1/items?key=${encodeURIComponent(v)}`,
+  // Form-encoded: a space becomes "+".
+  formEncoded: (v) => new URLSearchParams({ key: v }).toString(),
   // A JSON document kept in a string by an encoder that escapes "/" (PHP).
   jsonInString: (v) => phpSlash(JSON.stringify({ token: v })),
   // Every character as \u00XX.
   unicodeEscaped: (v) => `{"token":"${unicode(v)}"}`,
-  // Such a document inside another one: two levels of escapes.
-  nested2Php: (v) => JSON.stringify({ inner: phpSlash(JSON.stringify({ token: v })) }),
-  nested2Std: (v) => JSON.stringify({ inner: JSON.stringify({ token: v }) }),
-  nested2Unicode: (v) => JSON.stringify({ inner: `{"token":"${unicode(v)}"}` }),
-  nested3Std: (v) => JSON.stringify({ i: JSON.stringify({ inner: JSON.stringify({ token: v }) }) }),
-  // The value as it is, under an upper-case content type: the package reads the body as JSON whatever the type.
-  upperTypeRaw: (v) => v,
+  // A URL with the value URL-encoded, in such a document.
+  urlInJson: (v) => phpSlash(JSON.stringify({ url: `https://api.example/v1?key=${encodeURIComponent(v)}` })),
+  // Basic auth as a request dump shows it: the value inside a longer base64 string.
+  basicAuth: (v) => `Basic ${Buffer.from(`user:${v}`).toString('base64')}`,
   // A whole body whose only number is a digits-only value in exponent notation.
   exponent: (v) => `{"items":[{"echo":${Number(v).toExponential()}}]}`,
-  // The same digits in exponent notation inside a string.
-  exponentInString: (v) => `${v[0]}.${v.slice(1)}e${v.length - 1}`,
-  // A JSON document URL-encoded into a string (a logged query string): its escapes show only after decoding.
-  urlEncodedJson: (v) => encodeURIComponent(JSON.stringify({ token: v })),
-  urlEncodedPhp: (v) => encodeURIComponent(phpSlash(JSON.stringify({ token: v }))),
-  formEncodedJson: (v) => new URLSearchParams({ q: JSON.stringify({ token: v }) }).toString(),
 };
 
 const fail = (code: SafeFetchErrorCode, hop = 0, phase: 'url' | 'dns' | 'connect' | 'response' = 'url') =>
@@ -433,18 +434,13 @@ describe('the layer against a fake upstream', () => {
           });
           return res.end(name === 'exponent' ? echo : JSON.stringify({ items: [{ echo }] }));
         }
-        if (req.url === '/adversarial') {
-          // A string the old exponent pattern scanned in quadratic time: about 35 s for this size, hours for megabytes.
-          res.writeHead(200, { 'content-type': 'application/json' });
-          return res.end(JSON.stringify({ items: [{ s: `1e ${'1'.repeat(300_000)}` }] }));
-        }
         if (req.url === '/two-spellings') {
-          // Each credential echoed in a spelling only the walk sees: the bearer two levels deep, the key as an exponent.
+          // Each credential echoed in its own spelling: the bearer in escaped JSON, the key as an exponent.
           const bearer = (req.headers.authorization ?? '').replace(/^Bearer /, '');
           const key = String(req.headers['x-api-key'] ?? '0');
           res.writeHead(200, { 'content-type': 'application/json' });
           return res.end(
-            `{"items":[{"log":${JSON.stringify(SPELLINGS.nested2Php!(bearer))},"n":${Number(key).toExponential()}}]}`,
+            `{"items":[{"log":${JSON.stringify(SPELLINGS.jsonInString!(bearer))},"n":${Number(key).toExponential()}}]}`,
           );
         }
         switch (req.url) {
@@ -526,92 +522,65 @@ describe('the layer against a fake upstream', () => {
     });
   });
 
-  it('redacts the values this request sent in every spelling of the parsed body', async () => {
-    const bearer = (id: string, value: string): Credential => ({
-      id,
-      revision: 1,
-      label: `${api.origin}/`,
-      provider: staticHttpCredential({
-        ref: id,
-        value,
-        rememberValues: false,
-        binding: { kind: 'http', origin: api.origin, pathPrefix: '/', placement: 'bearer', paramName: null },
-      }),
-    });
+  const bearer = (id: string, value: string): Credential => ({
+    id,
+    revision: 1,
+    label: `${api.origin}/`,
+    provider: staticHttpCredential({
+      ref: id,
+      value,
+      rememberValues: false,
+      binding: { kind: 'http', origin: api.origin, pathPrefix: '/', placement: 'bearer', paramName: null },
+    }),
+  });
+
+  it('redacts the values this request sent in every spelling the package covers, in place', async () => {
+    const R = '[REDACTED]';
+    // What each spelling of a value without an escape character becomes: only the echo goes and the rest stays
+    // readable. A base64 string has no place to put the marker back, so it goes whole.
+    const IN_PLACE: Record<string, unknown> = {
+      upperTypeRaw: R,
+      upperCase: `AUTHORIZATION: BEARER ${R}`,
+      urlEncoded: `GET /v1/items?key=${R}`,
+      formEncoded: `key=${R}`,
+      jsonInString: `{"token":"${R}"}`,
+      unicodeEscaped: `{"token":"${R}"}`,
+      urlInJson: phpSlash(JSON.stringify({ url: `https://api.example/v1?key=${R}` })),
+      basicAuth: R,
+      exponent: R,
+    };
+    expect(Object.keys(IN_PLACE).sort()).toEqual(Object.keys(SPELLINGS).sort());
     const slashy = 'sk_live_ab/c+d=Zz09';
-    // A quote and a backslash are escaped once more at every level of nesting.
+    // A backslash and a percent sign start escapes, so an echo of a value holding either could take the start of an
+    // escape another echo begins with: every echo then replaces its whole string.
     const quoted = `sk"live${BS}ab/c d=Zz09`;
-    const digits = '91234567891';
-    // Past 2^53: JSON.parse rounds it, so the parsed number never spells these digits.
-    const beyondDouble = '9007199254740993';
-    const long = '123456789012345678901';
-    for (const [name, value] of [
-      ['jsonInString', slashy],
-      ['unicodeEscaped', slashy],
-      ['nested2Php', slashy],
-      ['nested2Std', quoted],
-      ['nested2Php', quoted],
-      ['nested2Unicode', quoted],
-      ['nested3Std', quoted],
-      ['upperTypeRaw', slashy],
-      ['exponent', digits],
-      ['exponent', beyondDouble],
-      ['exponent', long],
-      ['exponentInString', long],
-      ['urlEncodedJson', quoted],
-      ['urlEncodedPhp', slashy],
-      ['formEncodedJson', quoted],
-      // A value that holds a percent escape itself must not be decoded away before it is compared.
-      ['nested2Std', 'sk_live_%41bc/d+e=Zz09'],
-      ['nested2Php', 'sk_live_%41bc/d+e=Zz09'],
-      ['urlEncodedPhp', 'sk_live_%41bc/d+e=Zz09'],
-    ] as const) {
-      const credential = bearer('sec_CCCCCCCCCCCCCCCC', value);
-      const got = await safeFetchJson(`${api.origin}/spelling/${name}`, {
-        credentials: [credential],
+    const percent = 'sk_live_%41bc/d+e=Zz09';
+    const cases = Object.keys(SPELLINGS).flatMap((name): [string, string, unknown][] =>
+      name === 'exponent'
+        ? [[name, '91234567891', R]]
+        : [
+            [name, slashy, IN_PLACE[name]],
+            [name, quoted, R],
+            [name, percent, R],
+          ],
+    );
+    for (const [name, value, expected] of cases) {
+      const got = (await safeFetchJson(`${api.origin}/spelling/${name}`, {
+        credentials: [bearer('sec_CCCCCCCCCCCCCCCC', value)],
         privateHosts: local,
-      });
-      // Replaced whole, or (where the package found the value as it is) in place, with no part of the value left.
-      const echo = (got as { items: { echo: unknown }[] }).items[0]!.echo;
-      expect(
-        typeof echo === 'string' && echo.includes('[REDACTED]'),
-        `${name} ${value} ${String(echo)}`,
-      ).toBe(true);
-      expect(String(echo), `${name} ${value}`).not.toMatch(/sk_live|sk"live|sk\\|90071|12345678|91234567/i);
+      })) as { items: { echo: unknown }[] };
+      expect(got.items[0]!.echo, `${name} ${value}`).toEqual(expected);
       // Without the credential the same body comes back as it is: only a value this request sent is redacted.
       const plain = (await safeFetchJson(`${api.origin}/spelling/${name}`, { privateHosts: local })) as {
         items: { echo: unknown }[];
       };
-      expect(plain.items[0]!.echo, name).not.toBe('[REDACTED]');
+      expect(plain.items[0]!.echo, name).not.toBe(R);
     }
   });
 
-  it('reads a long run of digits after an exponent in linear time when a digits-only value was sent', async () => {
-    const credential: Credential = {
-      id: 'sec_GGGGGGGGGGGGGGGG',
-      revision: 1,
-      label: `${api.origin}/`,
-      provider: staticHttpCredential({
-        ref: 'sec_GGGGGGGGGGGGGGGG',
-        value: '91234567891',
-        rememberValues: false,
-        binding: { kind: 'http', origin: api.origin, pathPrefix: '/', placement: 'bearer', paramName: null },
-      }),
-    };
-    const started = performance.now();
-    const got = (await safeFetchJson(`${api.origin}/adversarial`, {
-      credentials: [credential],
-      privateHosts: local,
-    })) as { items: { s: string }[] };
-    expect(got.items[0]!.s).toHaveLength(300_003);
-    // Linear takes milliseconds and the quadratic scan about 35 s: a bound of 10 s holds on a loaded runner and still
-    // fails the regression. The scaling itself is checked without a clock in echo-redaction.test.ts.
-    expect(performance.now() - started).toBeLessThan(10_000);
-  });
-
-  it('redacts the values of every credential of the request, each in its own hidden spelling', async () => {
+  it('redacts the values of every credential of the request, each in its own spelling', async () => {
     const slashy = 'sk_live_ab/c+d=Zz09';
-    const key = '9007199254740993';
+    const key = '91234567891';
     const credentials: Credential[] = [
       {
         id: 'sec_DDDDDDDDDDDDDDDD',
@@ -651,7 +620,7 @@ describe('the layer against a fake upstream', () => {
     for (const order of [credentials, [...credentials].reverse()]) {
       await expect(
         safeFetchJson(`${api.origin}/two-spellings`, { credentials: order, privateHosts: local }),
-      ).resolves.toEqual({ items: [{ log: '[REDACTED]', n: '[REDACTED]' }] });
+      ).resolves.toEqual({ items: [{ log: '{"token":"[REDACTED]"}', n: '[REDACTED]' }] });
     }
   });
 
