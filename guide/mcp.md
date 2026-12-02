@@ -484,7 +484,7 @@ Some APIs need a key. When the operator turned the feature on (`SECRETS=admins` 
 
   The URL must start with the secret's origin and path prefix, or the batch fails; at most 3 per source. The data a
   secret unlocks comes back from `preview_data`, `get_data` and `render_snapshot` like any other data, with echoed
-  values redacted.
+  values redacted in common spellings (a defence in depth, not a guarantee; see [architecture](architecture.md)).
 - **cannot** read, create, replace or delete a value. There is no write tool, and the REST endpoints for secret values
   refuse every bearer token, OAuth and personal access tokens alike: a value would otherwise pass through the model,
   its provider's logs and the chat transcript. If an API needs a key the user has not saved, ask them to add it.

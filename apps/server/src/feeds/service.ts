@@ -7,13 +7,13 @@
  * would fetch and parse it again.
  */
 
+import type { PrivateHosts } from '@carnaby/safe-fetch';
 import { FEED_MIN_REFRESH_SEC } from '@patchbay/core';
 import { HttpError } from '../util/errors.ts';
 import { memoryGuard } from '../util/memory-pressure.ts';
 import type { OutboundLimiter } from '../util/outbound.ts';
-import type { PrivateHosts } from '../util/private-hosts.ts';
 import { currentClient } from '../util/request-context.ts';
-import { safeFetchText, type UpstreamTestSeam } from '../util/safe-fetch.ts';
+import { safeFetchText } from '../util/safe-fetch.ts';
 import { discoverFeed } from './discover.ts';
 import { looksLikeHtml, type ParsedFeed } from './parse.ts';
 import { FeedParser, type ParseFn } from './parser.ts';
@@ -72,26 +72,31 @@ export class FeedService {
   /** Address -> why it failed, until when. */
   private readonly failed = new Map<string, { error: unknown; until: number }>();
   private readonly offline: boolean;
-  private readonly test: UpstreamTestSeam | undefined;
+  private readonly timeoutMs: number | undefined;
   private readonly parse: ParseFn;
   private readonly outbound: OutboundLimiter | undefined;
 
   constructor(options: {
     offline: boolean;
-    test?: UpstreamTestSeam | undefined;
+    /** Tests only: a shorter limit for each request. */
+    timeoutMs?: number | undefined;
     parse?: ParseFn;
     /** The limiter HTTP sources go through: feed addresses are chosen by users just the same. */
     outbound?: OutboundLimiter | undefined;
   }) {
     this.offline = options.offline;
-    this.test = options.test;
+    this.timeoutMs = options.timeoutMs;
     this.parse = options.parse ?? parseOnWorker;
     this.outbound = options.outbound;
   }
 
   private get(url: string, privateHosts: PrivateHosts | null) {
     const fetchText = () =>
-      safeFetchText(url, { accept: ACCEPT, test: this.test, ...(privateHosts ? { privateHosts } : {}) });
+      safeFetchText(url, {
+        accept: ACCEPT,
+        ...(this.timeoutMs !== undefined ? { timeoutMs: this.timeoutMs } : {}),
+        ...(privateHosts ? { privateHosts } : {}),
+      });
     return this.outbound ? this.outbound.run(currentClient(), url, fetchText) : fetchText();
   }
 

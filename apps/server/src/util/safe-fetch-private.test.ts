@@ -1,78 +1,24 @@
-import { createServer, type Server } from 'node:http';
-import { isIP } from 'node:net';
+/**
+ * ALLOW_PRIVATE_HOSTS through the layer: the messages patchbay shows and the outcomes guide/deployment.md documents.
+ * Names resolve through `fakeResolver` (never real DNS), and nothing connects beyond 127.0.0.1: a DNS answer the list
+ * does not allow is refused inside the lookup, before any connection.
+ */
+import { parsePrivateHosts } from '@carnaby/safe-fetch';
+import { type FakeServer, fakeResolver, startFakeServer } from '@carnaby/vault/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { HttpError } from './errors.ts';
-import { type PrivateHosts, parsePrivateHosts } from './private-hosts.ts';
-import {
-  checkUrl,
-  guardedLookup,
-  type HopMode,
-  type Resolver,
-  redirectTarget,
-  safeFetchJson,
-  safeFetchText,
-  URL_MESSAGES,
-} from './safe-fetch.ts';
+import { checkUrl, safeFetchJson, safeFetchText, URL_MESSAGES } from './safe-fetch.ts';
 
 const hosts = parsePrivateHosts('homeassistant.lan, 192.168.1.0/24')!;
 
-/** Runs the guarded lookup against a fake DNS answer; resolves to "ok" or the error code. */
-function lookup(mode: HopMode, privateHosts: PrivateHosts | null, host: string, ...ips: string[]) {
-  const resolve: Resolver = (_host, _options, callback) =>
-    callback(
-      null,
-      ips.map((address) => ({ address, family: isIP(address) })),
-    );
-  return new Promise<string>((done) =>
-    guardedLookup(mode, privateHosts, resolve)(host, { all: true }, (err) =>
-      done(err ? ((err as NodeJS.ErrnoException).code ?? 'error') : 'ok'),
-    ),
-  );
-}
-
-describe('the guarded lookup', () => {
-  it('keeps the public rules without a list, and on public hops', async () => {
-    expect(await lookup('public', null, 'api.example.com', '93.184.216.34')).toBe('ok');
-    expect(await lookup('public', null, 'api.example.com', '192.168.1.5')).toBe('EBLOCKED');
-    expect(await lookup('public', hosts, 'homeassistant.lan', '192.168.1.5')).toBe('EBLOCKED');
-  });
-
-  it('lets a listed name resolve only into ordinary LAN ranges (DNS rebinding)', async () => {
-    expect(await lookup('lan', hosts, 'homeassistant.lan', '10.0.0.7')).toBe('ok');
-    expect(await lookup('lan', hosts, 'HomeAssistant.LAN.', 'fd12::7')).toBe('ok');
-    for (const ip of [
-      '127.0.0.1',
-      '::1',
-      '169.254.169.254',
-      '169.254.1.1',
-      'fe80::1',
-      '0.0.0.0',
-      'fd00:ec2::254',
-      '64:ff9b::7f00:1',
-      '8.8.8.8',
-      '::ffff:127.0.0.1',
-    ]) {
-      expect([ip, await lookup('lan', hosts, 'homeassistant.lan', ip)]).toEqual([ip, 'EBLOCKED']);
-    }
-  });
-
-  it('lets any name reach an address a range covers, in any spelling', async () => {
-    expect(await lookup('lan', hosts, 'proxmox.home.arpa', '192.168.1.10')).toBe('ok');
-    expect(await lookup('lan', hosts, 'proxmox.home.arpa', '::ffff:192.168.1.10')).toBe('ok');
-    expect(await lookup('lan', hosts, 'proxmox.home.arpa', '10.0.0.1')).toBe('EBLOCKED');
-  });
-
-  it('blocks a whole answer when one address is not allowed', async () => {
-    expect(await lookup('lan', hosts, 'homeassistant.lan', '10.0.0.7', '127.0.0.1')).toBe('EBLOCKED');
-    expect(await lookup('mixed', hosts, 'api.example.com', '93.184.216.34', '10.0.0.7')).toBe('EBLOCKED');
-  });
-
-  it('never sends plain http or another port to a public address, but lets https on 443 reach both', async () => {
-    expect(await lookup('lan', hosts, 'unlisted.example', '93.184.216.34')).toBe('EBLOCKED');
-    expect(await lookup('mixed', hosts, 'unlisted.example', '93.184.216.34')).toBe('ok');
-    expect(await lookup('mixed', hosts, 'nas.example', '192.168.1.20')).toBe('ok');
-  });
-});
+const thrown = (f: () => unknown) => {
+  try {
+    f();
+  } catch (e) {
+    return e as HttpError;
+  }
+  throw new Error('did not throw');
+};
 
 describe('URL checks', () => {
   it('answers like a public instance without a list, with messages that name the setting', () => {
@@ -80,7 +26,7 @@ describe('URL checks', () => {
     expect(() => checkUrl('https://example.com:8443/x')).toThrow(URL_MESSAGES.portOff);
     expect(() => checkUrl('https://192.168.1.10/x')).toThrow(URL_MESSAGES.privateOff);
     expect(() => checkUrl('https://3232235786/x')).toThrow(URL_MESSAGES.privateOff);
-    expect(checkUrl('https://example.com/x').mode).toBe('public');
+    expect(checkUrl('https://example.com/x').href).toBe('https://example.com/x');
   });
 
   it('keeps the https-only text for plain http with credentials on a public instance', () => {
@@ -88,13 +34,17 @@ describe('URL checks', () => {
     expect(() => checkUrl('https://user:pw@example.com/x')).toThrow(/credentials/);
   });
 
-  it('classifies hops when a list is passed', () => {
-    expect(checkUrl('http://homeassistant.lan:8123/api/states', hosts).mode).toBe('lan');
-    expect(checkUrl('https://proxmox.home.arpa:8006/', hosts).mode).toBe('lan');
-    expect(checkUrl('https://api.example.com/', hosts).mode).toBe('mixed');
-    expect(checkUrl('http://192.168.1.10:9090/', hosts).mode).toBe('lan');
-    expect(checkUrl('http://3232235786:9090/', hosts).url.hostname).toBe('192.168.1.10');
-    expect(checkUrl('https://8.8.8.8/', hosts).mode).toBe('public');
+  it('passes what the list may open, and leaves a name to its DNS answer', () => {
+    for (const url of [
+      'http://homeassistant.lan:8123/api/states',
+      'https://proxmox.home.arpa:8006/',
+      'https://api.example.com/',
+      'http://192.168.1.10:9090/',
+      'https://8.8.8.8/',
+    ]) {
+      expect(() => checkUrl(url, hosts), url).not.toThrow();
+    }
+    expect(checkUrl('http://3232235786:9090/', hosts).hostname).toBe('192.168.1.10');
   });
 
   it('refuses literals the list does not cover, in every spelling', () => {
@@ -116,66 +66,29 @@ describe('URL checks', () => {
     expect(() => checkUrl('http://169.254.169.254/', parsePrivateHosts('169.254.0.0/16'))).toThrow(
       /not covered/,
     );
-    expect(checkUrl('http://169.254.169.254/', parsePrivateHosts('169.254.169.254')).mode).toBe('lan');
+    expect(() => checkUrl('http://169.254.169.254/', parsePrivateHosts('169.254.169.254'))).not.toThrow();
   });
 
-  it('marks a refusal of the URL as written as lasting, and one the upstream or its DNS chose as transient', async () => {
-    const thrown = (f: () => unknown) => {
-      try {
-        f();
-      } catch (e) {
-        return e as HttpError;
-      }
-      throw new Error('did not throw');
-    };
-    for (const url of ['http://example.com/x', 'https://10.0.0.1/x', 'https://example.com:8443/x']) {
+  it('marks a refusal of the URL as written as lasting', () => {
+    for (const url of [
+      'http://example.com/x',
+      'https://10.0.0.1/x',
+      'https://example.com:8443/x',
+      'ftp://x/',
+    ]) {
       expect(thrown(() => checkUrl(url)).lasting, url).toBe(true);
     }
-    const from = new URL('https://a.example/');
-    const toPrivate = thrown(() => redirectTarget(from, 'https://10.0.0.1/x'));
-    expect(toPrivate.message).toBe(URL_MESSAGES.privateOff);
-    expect(toPrivate.lasting).toBe(false);
-    // Without a list, checkUrl refuses plain http first (400); with one, the downgrade itself refuses it (502).
-    expect(thrown(() => redirectTarget(from, 'http://a.example/x')).lasting).toBe(false);
-    const downgrade = thrown(() => redirectTarget(from, 'http://a.example/x', hosts));
-    expect(downgrade.message).toBe(URL_MESSAGES.downgrade);
-    expect(downgrade.status).toBe(502);
-    expect(downgrade.lasting).toBe(false);
-    // The system resolver answers "localhost" with a loopback address, which the guard refuses: nothing is sent.
-    const blocked = await safeFetchJson('https://localhost/x').catch((e: HttpError) => e);
-    expect(blocked).toBeInstanceOf(HttpError);
-    expect((blocked as HttpError).message).toBe(URL_MESSAGES.privateOff);
-    expect((blocked as HttpError).lasting).toBe(false);
-  });
-
-  it('refuses a malformed redirect location with a 502', () => {
-    expect(() => redirectTarget(new URL('http://192.168.1.10/a'), 'http://[', hosts)).toThrow(
-      'Invalid redirect',
-    );
-  });
-
-  it('refuses a redirect from https:// down to http://, even into the list', () => {
-    expect(() => redirectTarget(new URL('https://example.com/a'), 'http://192.168.1.10/x', hosts)).toThrow(
-      URL_MESSAGES.downgrade,
-    );
-    expect(redirectTarget(new URL('http://192.168.1.10/a'), '/b', hosts).url.href).toBe(
-      'http://192.168.1.10/b',
-    );
-    expect(() => redirectTarget(new URL('http://192.168.1.10/a'), 'http://192.168.2.1/', hosts)).toThrow(
-      URL_MESSAGES.notListed('192.168.2.1'),
-    );
+    expect(thrown(() => checkUrl('http://192.168.2.1/', hosts)).lasting).toBe(true);
   });
 });
 
 describe('fetching from a listed address for real', () => {
-  // One policy object for the whole block: safe-fetch keeps one pair of agents per policy.
+  // One policy object for the whole block: the package keeps one set of agents per policy object.
   const local = parsePrivateHosts('127.0.0.1')!;
-  let server: Server;
-  let port = 0;
-  let base = '';
+  let api: FakeServer;
 
   beforeAll(async () => {
-    server = createServer((req, res) => {
+    api = await startFakeServer((req, res) => {
       const redirect = (to: string) => {
         res.writeHead(302, { location: to });
         res.end();
@@ -187,66 +100,115 @@ describe('fetching from a listed address for real', () => {
         res.writeHead(200, { 'content-type': 'application/rss+xml' });
         res.end('<rss/>');
       } else if (req.url === '/to-data') redirect('/data');
-      else if (req.url === '/to-other') redirect(`http://127.0.0.2:${port}/data`);
+      else if (req.url === '/to-other') redirect(`http://127.0.0.2:${api.port}/data`);
       else if (req.url === '/to-metadata') redirect('http://169.254.169.254/latest/meta-data/');
+      else if (req.url === '/to-unlisted-lan') redirect('http://192.168.2.1/data');
+      else if (req.url === '/to-malformed') redirect('http://[');
       else {
         res.writeHead(404);
         res.end();
       }
     });
-    // Dual stack, so "localhost" works whichever family the OS resolves it to; IPv4 only where IPv6 is missing.
-    await new Promise<void>((resolve) => {
-      server.once('error', () => server.listen(0, '127.0.0.1', resolve));
-      server.listen(0, '::', resolve);
-    });
-    port = (server.address() as { port: number }).port;
-    base = `http://127.0.0.1:${port}`;
   });
 
-  afterAll(async () => {
-    server.closeAllConnections();
-    await new Promise((resolve) => server.close(resolve));
-  });
+  afterAll(() => api.close());
 
   it('loads JSON and text over http:// from a listed address, following redirects on it', async () => {
-    expect(await safeFetchJson(`${base}/data`, { privateHosts: local })).toEqual([{ a: 1 }]);
-    expect(await safeFetchJson(`${base}/to-data`, { privateHosts: local })).toEqual([{ a: 1 }]);
-    expect((await safeFetchText(`${base}/feed`, { accept: '*/*', privateHosts: local })).text).toBe('<rss/>');
+    expect(await safeFetchJson(`${api.origin}/data`, { privateHosts: local })).toEqual([{ a: 1 }]);
+    expect(await safeFetchJson(`${api.origin}/to-data`, { privateHosts: local })).toEqual([{ a: 1 }]);
+    expect((await safeFetchText(`${api.origin}/feed`, { accept: '*/*', privateHosts: local })).text).toBe(
+      '<rss/>',
+    );
   });
 
-  it('stops a redirect to an address the list does not cover', async () => {
-    await expect(safeFetchJson(`${base}/to-other`, { privateHosts: local })).rejects.toThrow(
-      URL_MESSAGES.notListed('127.0.0.2'),
-    );
-    await expect(safeFetchJson(`${base}/to-metadata`, { privateHosts: local })).rejects.toThrow(
-      URL_MESSAGES.notListed('169.254.169.254'),
-    );
+  it('stops a redirect to an address the list does not cover, as a transient refusal that names no address', async () => {
+    for (const path of ['/to-other', '/to-metadata', '/to-unlisted-lan']) {
+      // The upstream chose that address and may choose another.
+      await expect(
+        safeFetchJson(`${api.origin}${path}`, { privateHosts: local }),
+        path,
+      ).rejects.toMatchObject({
+        status: 502,
+        message: URL_MESSAGES.redirectRefused,
+        lasting: false,
+      });
+    }
+  });
+
+  it('refuses a malformed redirect location with a 502', async () => {
+    await expect(safeFetchJson(`${api.origin}/to-malformed`, { privateHosts: local })).rejects.toMatchObject({
+      status: 502,
+      message: URL_MESSAGES.badRedirect,
+      lasting: false,
+    });
   });
 
   it('posts to a listed address and never follows its redirects, wherever they point', async () => {
     const post = { privateHosts: local, method: 'POST' as const, body: { q: 1 } };
-    expect(await safeFetchJson(`${base}/data`, post)).toEqual([{ a: 1 }]);
+    expect(await safeFetchJson(`${api.origin}/data`, post)).toEqual([{ a: 1 }]);
     for (const path of ['/to-data', '/to-other', '/to-metadata']) {
-      await expect(safeFetchJson(`${base}${path}`, post), path).rejects.toThrow(URL_MESSAGES.postRedirect);
+      await expect(safeFetchJson(`${api.origin}${path}`, post), path).rejects.toThrow(
+        URL_MESSAGES.postRedirect,
+      );
     }
-    await expect(safeFetchJson(`${base}/data`, { method: 'POST', body: { q: 1 } })).rejects.toThrow(
+    await expect(safeFetchJson(`${api.origin}/data`, { method: 'POST', body: { q: 1 } })).rejects.toThrow(
       URL_MESSAGES.httpOff,
     );
   });
 
-  it('checks the addresses of a name inside the socket lookup of the lan agent', async () => {
-    await expect(
-      safeFetchJson(`http://localhost:${port}/data`, { privateHosts: parsePrivateHosts('10.0.0.1')! }),
-    ).rejects.toThrow(URL_MESSAGES.notListed('localhost'));
+  it('lets an address entry open its address to any name that resolves to it', async () => {
+    const dns = fakeResolver(['127.0.0.1']);
+    expect(
+      await safeFetchJson(`http://proxmox.home.arpa:${api.port}/data`, {
+        privateHosts: local,
+        dnsResolver: dns,
+      }),
+    ).toEqual([{ a: 1 }]);
     const loopback = parsePrivateHosts('127.0.0.1, ::1')!;
-    expect(await safeFetchJson(`http://localhost:${port}/data`, { privateHosts: loopback })).toEqual([
-      { a: 1 },
-    ]);
+    expect(
+      await safeFetchJson(`http://localhost:${api.port}/data`, { privateHosts: loopback, dnsResolver: dns }),
+    ).toEqual([{ a: 1 }]);
+  });
+
+  it('checks the addresses of a name inside the lookup: refused there, transient, nothing sent', async () => {
+    const mark = api.requests.length;
+    const cases: [string, ReturnType<typeof parsePrivateHosts>, string[]][] = [
+      // An address entry that does not cover the answer.
+      [`http://localhost:${api.port}/data`, parsePrivateHosts('10.0.0.1'), ['127.0.0.1']],
+      // A name entry never opens loopback, link-local or metadata addresses.
+      [`http://homeassistant.lan:${api.port}/data`, parsePrivateHosts('homeassistant.lan'), ['127.0.0.1']],
+      ['http://homeassistant.lan/data', hosts, ['169.254.169.254']],
+      ['http://nas.lan/data', parsePrivateHosts('nas.lan, 169.254.169.254'), ['169.254.169.254']],
+      // One disallowed address blocks the whole answer.
+      [`http://api.test:${api.port}/data`, local, ['127.0.0.1', '10.9.9.9']],
+      // Plain http never reaches a public address the list does not cover.
+      ['http://unlisted.example/data', local, ['8.8.8.8']],
+    ];
+    for (const [url, list, answer] of cases) {
+      const host = new URL(url).hostname;
+      await expect(
+        safeFetchJson(url, { privateHosts: list, dnsResolver: fakeResolver(answer) }),
+        `${url} -> ${answer.join(', ')}`,
+      ).rejects.toMatchObject({ status: 400, message: URL_MESSAGES.notListed(host), lasting: false });
+    }
+    expect(api.requests.slice(mark)).toEqual([]);
+  });
+
+  it('refuses a private DNS answer on a public instance as a transient refusal', async () => {
+    const blocked = await safeFetchJson('https://localhost/x', {
+      dnsResolver: fakeResolver(['127.0.0.1']),
+    }).catch((e: HttpError) => e);
+    expect(blocked).toBeInstanceOf(HttpError);
+    expect(blocked).toMatchObject({ status: 400, message: URL_MESSAGES.privateOff, lasting: false });
   });
 
   it('stays strict for every caller that does not pass the list (OAuth client documents)', async () => {
-    await expect(safeFetchJson(`${base}/data`)).rejects.toThrow(URL_MESSAGES.httpOff);
-    await expect(safeFetchJson(`${base}/data`, { privateHosts: null })).rejects.toThrow(URL_MESSAGES.httpOff);
-    await expect(safeFetchText(`${base}/feed`, { accept: '*/*' })).rejects.toThrow(URL_MESSAGES.httpOff);
+    await expect(safeFetchJson(`${api.origin}/data`)).rejects.toThrow(URL_MESSAGES.httpOff);
+    await expect(safeFetchJson(`${api.origin}/data`, { privateHosts: null })).rejects.toThrow(
+      URL_MESSAGES.httpOff,
+    );
+    await expect(safeFetchText(`${api.origin}/feed`, { accept: '*/*' })).rejects.toThrow(
+      URL_MESSAGES.httpOff,
+    );
   });
 });

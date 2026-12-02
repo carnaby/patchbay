@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isPrivateAddress } from '@carnaby/safe-fetch';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { fromJsonSchema, type JsonSchemaType } from '@modelcontextprotocol/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -16,7 +17,7 @@ import { RetryLaterError } from './util/errors.ts';
 import { BusyError } from './util/gate.ts';
 import { RateLimiter } from './util/rate-limit.ts';
 import { runAsClient } from './util/request-context.ts';
-import { isPrivateAddress, safeFetchJson } from './util/safe-fetch.ts';
+import { safeFetchJson } from './util/safe-fetch.ts';
 import { APP_VERSION } from './util/version.ts';
 
 const BASE = 'http://localhost:8787';
@@ -836,6 +837,52 @@ describe('MCP tools', () => {
 
   const text = (r: { content?: unknown }) =>
     (r.content as { type: string; text?: string }[]).find((c) => c.type === 'text')!.text!;
+
+  it('draws one widget at its size on the dashboard, not at the 640x360 default', async () => {
+    const agent = await ownClient('widget-size-agent@example.com');
+    const created = JSON.parse(
+      text(await agent.callTool({ name: 'create_dashboard', arguments: { title: 'S' } })),
+    );
+    const dashboardId = created.dashboardId as string;
+    const rows = Array.from({ length: 20 }, (_, i) => ({ name: `svc${i}`, status: 'ok' }));
+    const applied = JSON.parse(
+      text(
+        await agent.callTool({
+          name: 'apply_operations',
+          arguments: {
+            dashboardId,
+            operations: [
+              { op: 'addDataset', dataset: { id: 'svc', name: 'Svc', source: { kind: 'inline', rows } } },
+              {
+                op: 'addWidget',
+                widget: {
+                  id: 'tall',
+                  type: 'status',
+                  datasetId: 'svc',
+                  config: { entity: 'name', status: 'status' },
+                },
+                position: { x: 0, y: 0, w: 4, h: 6 },
+              },
+            ],
+          },
+        }),
+      ),
+    );
+    expect(applied.error).toBeUndefined();
+    const shot = await agent.callTool({
+      name: 'render_snapshot',
+      arguments: { dashboardId, widgetId: 'tall' },
+    });
+    expect(shot.isError).toBeFalsy();
+    const image = (shot.content as { type: string; data?: string }[]).find((c) => c.type === 'image')!;
+    const png = Buffer.from(image.data!, 'base64');
+    // Logical 411x468 (4 columns, 6 rows) drawn at 1.5x device pixels.
+    expect(png.readUInt32BE(16)).toBe(Math.round(411 * 1.5));
+    expect(png.readUInt32BE(20)).toBe(468 * 1.5);
+    expect(text(shot)).toContain("Drawn at 411×468 px, the widget's size on a 1280 px wide dashboard.");
+    const whole = await agent.callTool({ name: 'render_snapshot', arguments: { dashboardId } });
+    expect(text(whole)).toContain('Drawn 1280 px wide.');
+  });
 
   it('renders derived datasets with one load of their parent, and checks dependents of a changed parent', async () => {
     const agent = await ownClient('derived-agent@example.com');

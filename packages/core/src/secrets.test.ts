@@ -1,8 +1,23 @@
-import { describe, expect, it } from 'vitest';
+import {
+  BINDING_INPUT_ISSUES,
+  type BindingInputIssue,
+  HTTP_BINDING_MISMATCHES,
+  SECRET_VALUE_MAX as PACKAGE_VALUE_MAX,
+  type ParamIssue,
+  secretParamIssue as packageParamIssue,
+  secretValueIssue as packageValueIssue,
+  parseHttpBindingUrl,
+  SECRET_PARAM_ISSUES,
+  SECRET_VALUE_ISSUES,
+  SecretBindingInputError,
+  type ValueIssue,
+} from '@carnaby/vault/binding';
+import { describe, expect, it, vi } from 'vitest';
 import {
   applyOps,
   BindingError,
   bindingMatches,
+  bindingMismatchMessage,
   credentialLikeParams,
   type DashboardDoc,
   DatasetSchema,
@@ -12,12 +27,63 @@ import {
   parseBinding,
   parseDashboard,
   placementConflict,
+  SECRET_VALUE_MAX,
+  type SecretPlacement,
   SourceSchema,
   secretParamIssue,
   secretRefChanges,
   secretValueIssue,
   sourceParameterIds,
 } from './index.ts';
+
+// Lets one test make the package answer with a code this version does not know.
+const unknownCode = vi.hoisted(() => ({ value: null as string | null }));
+vi.mock('@carnaby/vault/binding', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@carnaby/vault/binding')>();
+  return {
+    ...actual,
+    secretParamIssue: (...args: Parameters<typeof actual.secretParamIssue>) =>
+      unknownCode.value ?? actual.secretParamIssue(...args),
+    secretValueIssue: (...args: Parameters<typeof actual.secretValueIssue>) =>
+      unknownCode.value ?? actual.secretValueIssue(...args),
+    parseHttpBindingUrl: (...args: Parameters<typeof actual.parseHttpBindingUrl>) => {
+      if (unknownCode.value) throw new actual.SecretBindingInputError(unknownCode.value as never);
+      return actual.parseHttpBindingUrl(...args);
+    },
+  };
+});
+
+describe('an unknown package code', () => {
+  it('is refused, never read as "no issue"', () => {
+    const refusal = 'This value cannot be used for a secret.';
+    unknownCode.value = 'a_code_from_a_newer_release';
+    try {
+      expect(secretParamIssue('header', 'X-Key')).toBe(refusal);
+      expect(secretValueIssue('long-enough-value', 'header')).toBe(refusal);
+      expect(
+        bindingMismatchMessage(
+          { origin: 'https://a.example', pathPrefix: '/', name: 'k' },
+          'a_code_from_a_newer_release' as never,
+        ),
+      ).toBe(refusal);
+      // A binding refusal says something too: an empty message would leave the dialog's Save disabled silently.
+      expect(() => parseBinding('https://api.example.com/v1/')).toThrow(
+        new BindingError('This address cannot be used for a secret.'),
+      );
+    } finally {
+      unknownCode.value = null;
+    }
+  });
+
+  it('is none of the mismatches the package lists today', () => {
+    const secret = { origin: 'https://a.example', pathPrefix: '/', name: 'k', paramName: 'key' };
+    for (const reason of HTTP_BINDING_MISMATCHES) {
+      expect(bindingMismatchMessage(secret, reason), reason).not.toBe(
+        'This value cannot be used for a secret.',
+      );
+    }
+  });
+});
 
 const A = 'sec_AAAAAAAAAAAAAAAA';
 const B = 'sec_BBBBBBBBBBBBBBBB';
@@ -229,7 +295,10 @@ describe('placement rules', () => {
     expect(secretParamIssue('bearer', null)).toBeNull();
     expect(secretParamIssue('bearer', 'X')).not.toBeNull();
     expect(secretParamIssue('header', 'X-API-Key')).toBeNull();
-    expect(secretParamIssue('header', 'Authorization')).toBeNull();
+    // Stricter since @carnaby/vault: the bearer placement is the only way to fill Authorization.
+    expect(secretParamIssue('header', 'Authorization')).toBe(
+      'Use the "Authorization: Bearer" placement for the Authorization header',
+    );
     for (const bad of [
       '',
       'Host',
@@ -258,7 +327,171 @@ describe('placement rules', () => {
     ];
     for (const issue of issues) expect(issue).not.toBeNull();
     expect(issues.join(' ')).not.toMatch(/abcd|pässwörd/);
-    expect(secretValueIssue('pässwörd-1234', 'query')).toBeNull();
+  });
+
+  it('refuses Authorization, Cookie and Sec-* as header names in plain English', () => {
+    expect(secretParamIssue('header', 'Authorization')).toBe(
+      'Use the "Authorization: Bearer" placement for the Authorization header',
+    );
+    expect(secretParamIssue('header', 'authorization')).toBe(
+      'Use the "Authorization: Bearer" placement for the Authorization header',
+    );
+    expect(secretParamIssue('header', 'Cookie')).toBe('The header "Cookie" cannot carry a secret');
+    expect(secretParamIssue('header', 'Set-Cookie')).toBe('The header "Set-Cookie" cannot carry a secret');
+    expect(secretParamIssue('header', 'Sec-Fetch-Mode')).toBe(
+      'The header "Sec-Fetch-Mode" cannot carry a secret',
+    );
+  });
+
+  it('keeps values to 2048 characters', () => {
+    // Lower than the package's own limit: every response is searched for the values sent, and preparing that search
+    // costs in proportion to their length.
+    expect(SECRET_VALUE_MAX).toBe(2048);
+    expect(SECRET_VALUE_MAX).toBeLessThan(PACKAGE_VALUE_MAX);
+    expect(secretValueIssue('x'.repeat(2048), 'bearer')).toBeNull();
+    for (const placement of ['bearer', 'header', 'query'] as const) {
+      expect(secretValueIssue('x'.repeat(2049), placement), placement).toBe(
+        'The value must be at most 2048 characters',
+      );
+      // Before the other checks, as the package orders them.
+      expect(
+        secretValueIssue(
+          `${'x'.repeat(2049)}
+`,
+          placement,
+        ),
+        placement,
+      ).toBe('The value must be at most 2048 characters');
+    }
+  });
+
+  it("keeps the owner's header names", () => {
+    expect(secretParamIssue('header', 'X-Monitor-Token')).toBeNull();
+    expect(secretParamIssue('header', 'X-CMC_PRO_API_KEY')).toBeNull();
+  });
+
+  it('refuses non-ASCII query values', () => {
+    expect(secretValueIssue('päss-word-123', 'query')).toBe('Values must be plain ASCII characters');
+    expect(secretValueIssue('pässwörd-1234', 'query')).toBe('Values must be plain ASCII characters');
+  });
+
+  it('keeps the default-port rule without private hosts', () => {
+    expect(() => parseBinding('https://api.example.com:8443/v1/')).toThrow(
+      'Only the default HTTPS port is supported',
+    );
+    expect(parseBinding('http://nas.lan:8123/api/', { privateHosts: true })).toEqual({
+      origin: 'http://nas.lan:8123',
+      pathPrefix: '/api/',
+    });
+  });
+
+  it('says every package code in an English sentence', () => {
+    const codeOf = (run: () => unknown) => {
+      try {
+        run();
+      } catch (e) {
+        return e instanceof SecretBindingInputError ? e.code : 'not a package error';
+      }
+      return null;
+    };
+    const textOf = (run: () => unknown) => {
+      try {
+        run();
+      } catch (e) {
+        return e instanceof BindingError ? e.message : 'not a BindingError';
+      }
+      return null;
+    };
+    const addresses: [BindingInputIssue, string, boolean, string][] = [
+      ['url_invalid', 'api.example.com', false, 'Enter a full address, e.g. https://api.example.com/v1/'],
+      ['scheme_not_allowed', 'ftp://nas.lan/', true, 'Secrets are only sent to https:// addresses'],
+      [
+        'plain_http_not_allowed',
+        'http://api.example.com/',
+        false,
+        'Secrets are only sent to https:// addresses',
+      ],
+      [
+        'credentials_in_url',
+        'https://user:pw@api.example.com/',
+        false,
+        'The address must not contain a user name or password',
+      ],
+      [
+        'query_or_fragment',
+        'https://api.example.com/v1/?',
+        false,
+        'The address must not have a query or fragment',
+      ],
+      [
+        'path_unsafe',
+        'https://api.example.com/a%2fb/',
+        false,
+        'The path must not contain encoded slashes, backslashes, percent signs or semicolons, invalid escapes or look-alike dots and slashes',
+      ],
+      ['path_too_long', `https://api.example.com/${'a'.repeat(200)}`, false, 'The path is too long'],
+    ];
+    for (const [code, input, privateHosts, text] of addresses) {
+      // The input must reach the package code the row is about, or the table proves nothing.
+      expect(
+        codeOf(() => parseHttpBindingUrl(input, privateHosts ? { allowPlainHttp: () => true } : {})),
+        input,
+      ).toBe(code);
+      expect(
+        textOf(() => parseBinding(input, { privateHosts })),
+        input,
+      ).toBe(text);
+    }
+    expect(addresses.map((row) => row[0]).sort()).toEqual([...BINDING_INPUT_ISSUES].sort());
+
+    const params: [ParamIssue, SecretPlacement, string | null, string][] = [
+      ['param_not_allowed', 'bearer', 'x', 'A bearer token has no parameter name'],
+      ['param_missing', 'header', '', 'Enter the header name'],
+      ['param_missing', 'query', null, 'Enter the query parameter name'],
+      [
+        'header_name_invalid',
+        'header',
+        'a b',
+        "Header names are 1-64 characters of letters, digits and !#$%&'*+.^_`|~-",
+      ],
+      [
+        'header_reserved',
+        'header',
+        'Authorization',
+        'Use the "Authorization: Bearer" placement for the Authorization header',
+      ],
+      ['header_reserved', 'header', 'Host', 'The header "Host" cannot carry a secret'],
+      [
+        'query_name_invalid',
+        'query',
+        'a b',
+        'Query parameter names are 1-64 characters of A-Z, a-z, 0-9 and _.~-',
+      ],
+    ];
+    for (const [code, placement, name, text] of params) {
+      expect(packageParamIssue(placement, name), `${placement} ${name}`).toBe(code);
+      expect(secretParamIssue(placement, name), `${placement} ${name}`).toBe(text);
+    }
+    expect([...new Set(params.map((row) => row[0]))].sort()).toEqual([...SECRET_PARAM_ISSUES].sort());
+
+    const values: [ValueIssue, string, SecretPlacement, string][] = [
+      ['value_empty', '', 'bearer', 'The value must be at least 8 characters'],
+      ['value_too_short', 'short', 'bearer', 'The value must be at least 8 characters'],
+      ['value_too_long', 'x'.repeat(4097), 'bearer', 'The value must be at most 2048 characters'],
+      [
+        'value_control_chars',
+        'abcdefgh\n',
+        'bearer',
+        'The value must not contain control characters or line breaks',
+      ],
+      ['value_bearer_prefix', 'Bearer abcdefgh', 'bearer', 'Paste only the token, without "Bearer"'],
+      ['value_not_printable_ascii', 'pässwörd-1234', 'header', 'Values must be plain ASCII characters'],
+    ];
+    for (const [code, value, placement, text] of values) {
+      expect(packageValueIssue(value, { kind: 'http', placement }), code).toBe(code);
+      expect(secretValueIssue(value, placement), code).toBe(text);
+    }
+    expect(values.map((row) => row[0]).sort()).toEqual([...SECRET_VALUE_ISSUES].sort());
   });
 
   it('detects secrets that would write the same slot', () => {

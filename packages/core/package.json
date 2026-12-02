@@ -1,7 +1,7 @@
 {
   "name": "@patchbay/core",
   "description": "Patchbay domain logic shared by the server and the browser: schemas, ops, pipeline, charts.",
-  "version": "0.3.6",
+  "version": "0.4.0",
   "private": true,
   "license": "MIT",
   "homepage": "https://github.com/carnaby/patchbay#readme",
@@ -25,6 +25,7 @@
     "typecheck": "tsc -p ."
   },
   "dependencies": {
+    "@carnaby/vault": "^0.1.2",
     "zod": "^4.6.7"
   }
 }
