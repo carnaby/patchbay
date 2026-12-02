@@ -6,6 +6,8 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-02
+
 ### Changed
 
 - **Stored secrets are removed by this update: they now use a new encryption format. After upgrading, create each
@@ -26,9 +28,9 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
     URL-encoded once, JSON-escaped once (one level more inside a string of a JSON body), URL-encoded inside
     JSON-escaped text, as base64, and a digits-only value as a number in another notation. An echo is replaced in
     place and the rest of the text stays readable, unless it is base64 or a sent value holds `%` or a backslash: then
-    the whole string goes. Not caught: nested or repeated encodings (a value encoded twice or more), a digits-only value in exponent
-    notation inside a string, a partial echo (the last four characters, say), a hash or any other transformation. A
-    response whose redaction breaks its JSON fails as not valid JSON instead.
+    the whole string goes. Not caught: nested or repeated encodings (a value encoded twice or more), a digits-only
+    value in exponent notation inside a string, a partial echo (the last four characters, say), a hash or any other
+    transformation. A response whose redaction breaks its JSON fails as not valid JSON instead.
   - When an editor who may use `ALLOW_PRIVATE_HOSTS` saves a URL whose host the list names only with other ports, the
     refusal names those ports. Errors when data loads never quote the list, since viewers of a public dashboard read
     them.
@@ -434,7 +436,8 @@ The server was reviewed adversarially before release, and every finding has a re
 - Hostile feeds are parsed in linear time off the main thread; snapshot drawing is bounded per render.
 - `URL_SOURCES=signed-in` keeps strangers from making a public instance fetch arbitrary addresses.
 
-[Unreleased]: https://github.com/carnaby/patchbay/compare/v0.3.6...HEAD
+[Unreleased]: https://github.com/carnaby/patchbay/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/carnaby/patchbay/compare/v0.3.6...v0.4.0
 [0.3.6]: https://github.com/carnaby/patchbay/compare/v0.3.5...v0.3.6
 [0.3.5]: https://github.com/carnaby/patchbay/compare/v0.3.4...v0.3.5
 [0.3.4]: https://github.com/carnaby/patchbay/compare/v0.3.3...v0.3.4
