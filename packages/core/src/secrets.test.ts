@@ -344,8 +344,8 @@ describe('placement rules', () => {
   });
 
   it('keeps values to 2048 characters', () => {
-    // Lower than the package's own limit: every response is searched for each value sent, and the search slows with
-    // the value's length.
+    // Lower than the package's own limit: every response is searched for the values sent, and preparing that search
+    // costs in proportion to their length.
     expect(SECRET_VALUE_MAX).toBe(2048);
     expect(SECRET_VALUE_MAX).toBeLessThan(PACKAGE_VALUE_MAX);
     expect(secretValueIssue('x'.repeat(2048), 'bearer')).toBeNull();

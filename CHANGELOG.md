@@ -16,16 +16,19 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
   - The request timeout covers the whole request including redirects (10 s by default).
   - A secret can no longer be sent as the `Authorization`, `Cookie`, `Set-Cookie` or `Sec-*` header (use the Bearer
     placement for `Authorization`), and values must be plain ASCII and at most 2048 characters (was 4096): every
-    response is searched for the values its request sent, and that search slows with their length.
+    response is searched for the values its request sent, and preparing that search costs in proportion to their
+    length.
   - `ALLOW_PRIVATE_HOSTS` accepts `host:port` and `ip:port` entries (that port only). A name entry never reaches
     link-local or cloud metadata addresses. A dashboard that may use the list cannot save a URL for a name listed
     only with other ports, `https://` on the default port included.
-  - Secret values an API echoes back in a JSON response are replaced by `[REDACTED]`: as sent, in any letter case,
-    URL-encoded, JSON-escaped (also inside JSON documents kept as strings, up to five levels deep, URL-encoded or
-    not), as base64, and a digits-only value also as a number in another notation. Echoes inside very large strings
-    (over 64 kB, or past the first 1 MB of strings with nested escapes in a response) are checked up to four levels of
-    JSON escapes and four rounds of percent-encoding at each, not deeper. Not caught: a partial echo (the last four characters, say), a hash or any other
-    transformation. A response whose redaction breaks its JSON fails as not valid JSON instead.
+  - Secret values an API echoes back in a JSON response are replaced by `[REDACTED]` within the bound
+    `@carnaby/safe-fetch` 0.1.2 documents, searched in time linear in the response: as sent in any letter case,
+    URL-encoded once, JSON-escaped once (one level more inside a string of a JSON body), URL-encoded inside
+    JSON-escaped text, as base64, and a digits-only value as a number in another notation. An echo is replaced in
+    place and the rest of the text stays readable, unless it is base64 or a sent value holds `%` or a backslash: then
+    the whole string goes. Not caught: nested or repeated encodings (a value encoded twice or more), a digits-only value in exponent
+    notation inside a string, a partial echo (the last four characters, say), a hash or any other transformation. A
+    response whose redaction breaks its JSON fails as not valid JSON instead.
   - When an editor who may use `ALLOW_PRIVATE_HOSTS` saves a URL whose host the list names only with other ports, the
     refusal names those ports. Errors when data loads never quote the list, since viewers of a public dashboard read
     them.
