@@ -8,7 +8,11 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 10
+    # A dependency joins the first group it matches. @carnaby/* is still 0.x, where a minor bump may break the
+    # API or change what is redacted, so it gets its own PR instead of hiding among routine bumps.
     groups:
+      carnaby:
+        patterns: ["@carnaby/*"]
       minor-and-patch:
         update-types: [minor, patch]
 
