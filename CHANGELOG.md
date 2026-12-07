@@ -6,6 +6,19 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-07
+
+### Changed
+
+- Dependency updates: Vite 8.4.0, React Router 8.5.3, react-grid-layout 2.4.0, immer 11.2.14, lucide-react 1.85.0,
+  Vitest 5.1.2.
+- Dependabot keeps the `@carnaby/*` packages in their own update group, apart from the other minor and patch updates.
+
+### Security
+
+- The development dependency cross-spawn is updated to 7.1.2 (critical advisory for versions before 7.1.0). It is
+  used only by build and test tooling and is not part of the container image.
+
 ## [0.4.0] - 2026-12-02
 
 ### Changed
@@ -436,7 +449,8 @@ The server was reviewed adversarially before release, and every finding has a re
 - Hostile feeds are parsed in linear time off the main thread; snapshot drawing is bounded per render.
 - `URL_SOURCES=signed-in` keeps strangers from making a public instance fetch arbitrary addresses.
 
-[Unreleased]: https://github.com/carnaby/patchbay/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/carnaby/patchbay/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/carnaby/patchbay/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/carnaby/patchbay/compare/v0.3.6...v0.4.0
 [0.3.6]: https://github.com/carnaby/patchbay/compare/v0.3.5...v0.3.6
 [0.3.5]: https://github.com/carnaby/patchbay/compare/v0.3.4...v0.3.5
