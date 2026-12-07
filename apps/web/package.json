@@ -1,7 +1,7 @@
 {
   "name": "@patchbay/web",
   "description": "Patchbay web app: landing page, dashboard editor and viewer.",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "license": "MIT",
   "homepage": "https://github.com/carnaby/patchbay#readme",
@@ -26,22 +26,22 @@
     "@tanstack/react-query": "^5.108.4",
     "clsx": "^2.1.1",
     "echarts": "^6.1.0",
-    "immer": "^11.2.10",
-    "lucide-react": "^1.82.0",
+    "immer": "^11.2.14",
+    "lucide-react": "^1.85.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "react-grid-layout": "^2.3.0",
+    "react-grid-layout": "^2.4.0",
     "react-markdown": "^10.1.0",
-    "react-router": "^8.5.1",
+    "react-router": "^8.5.3",
     "zustand": "^5.1.0"
   },
   "devDependencies": {
     "@resvg/resvg-js": "^2.6.2",
     "@tailwindcss/vite": "^4.3.5",
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
     "tailwindcss": "^4.3.5",
-    "vite": "^8.3.8"
+    "vite": "^8.4.0"
   }
 }

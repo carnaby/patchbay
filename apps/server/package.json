@@ -1,7 +1,7 @@
 {
   "name": "@patchbay/server",
   "description": "Patchbay server: REST, SSE, MCP, OAuth, connectors, storage and the PNG renderer.",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "license": "MIT",
   "homepage": "https://github.com/carnaby/patchbay#readme",
@@ -37,7 +37,7 @@
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "^2.4.0",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "@types/papaparse": "^5.5.2"
   }
 }

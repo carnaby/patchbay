@@ -7,5 +7,6 @@ coverage
 .DS_Store
 patchbay.env
 docs/
-.claude/
+.claude/settings.local.json
+.claude/worktrees/
 .superpowers/
