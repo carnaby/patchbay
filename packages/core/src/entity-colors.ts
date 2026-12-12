@@ -183,9 +183,7 @@ function assign(doc: DashboardDoc, uses: Map<string, EntityUse>): EntityColorAss
     if (use.named.length === 0) automatic.push([name, use]);
     else if (
       use.named.every((c) => c.toLowerCase() === use.named[0]!.toLowerCase()) &&
-      // Grey is for things that are no entity, so several of them may wear it.
-      (use.named[0] === 'neutral' ||
-        !namings.some(([other, c]) => other !== name && sameColor(c, use.named[0]!)))
+      !namings.some(([other, c]) => other !== name && sameColor(c, use.named[0]!))
     ) {
       fromWidgets.push([name, use.named[0]!]);
     } else conflicts.push(name);

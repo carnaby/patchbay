@@ -475,6 +475,73 @@ describe('assignEntityColors and colourMismatches', () => {
     expect(assignEntityColors(doc, results)).toMatchObject({ shared: 2, added: ['Poland', 'Slovakia'] });
     expect(colourMismatches(doc, results)).toEqual([]);
   });
+
+  describe('colour lists', () => {
+    const measures = (lists: (string[] | undefined)[], colors?: ColorMap) =>
+      dash(
+        lists.map((list, i) => ({
+          id: `m${i}`,
+          config: { kind: 'line', x: 'day', y: ['revenue', 'cost'], ...(list ? { colors: list } : {}) },
+        })),
+        Object.fromEntries(lists.map((_, i) => [`m${i}`, [{ day: 'mon', revenue: 3, cost: 2 }]])),
+        colors,
+      );
+    const drawn = (d: ReturnType<typeof measures>, i: number) =>
+      Object.fromEntries(
+        drawnColors(d.doc.widgets[i]!, d.results.get(`m${i}`)!.table, d.doc.colors, THEMES.light),
+      );
+
+    it('keeps the colours two agreeing lists name, so nothing looks different', () => {
+      const d = measures([
+        ['positive', 'negative'],
+        ['positive', 'negative'],
+      ]);
+      const before = [drawn(d, 0), drawn(d, 1)];
+      const r = assignEntityColors(d.doc, d.results);
+      expect(r).toMatchObject({ added: ['cost', 'revenue'], conflicts: [], left: [] });
+      expect(r.colors).toEqual({ revenue: 'positive', cost: 'negative' });
+      const next = applyOps(d.doc, [{ op: 'setMeta', colors: r.colors }]).doc;
+      const after = { ...d, doc: next };
+      expect([drawn(after, 0), drawn(after, 1)]).toEqual(before);
+    });
+
+    it('takes the colours of a list for a chart that has automatic ones', () => {
+      const d = measures([['positive', 'negative'], undefined]);
+      expect(assignEntityColors(d.doc, d.results).colors).toEqual({ revenue: 'positive', cost: 'negative' });
+    });
+
+    it('leaves lists that disagree to the author', () => {
+      const d = measures([
+        ['positive', 'negative'],
+        ['negative', 'positive'],
+      ]);
+      const r = assignEntityColors(d.doc, d.results);
+      expect(r.conflicts).toEqual(['cost', 'revenue']);
+      expect(r.colors).toEqual({});
+    });
+  });
+
+  it('leaves several neutral entities of one chart to the author', () => {
+    const sets = [
+      ['France', 'Germany', 'Poland'],
+      ['France', 'Germany', 'Poland'],
+    ];
+    const d = lines(sets, undefined, [
+      { Poland: 'accent-1', France: 'neutral', Germany: 'neutral' },
+      undefined,
+    ]);
+    const r = assignEntityColors(d.doc, d.results);
+    expect(r.conflicts).toEqual(['France', 'Germany']);
+    expect(r.colors).toEqual({ Poland: 'accent-1' });
+    const next = { ...d, doc: applyOps(d.doc, [{ op: 'setMeta', colors: r.colors }]).doc };
+    const second = drawnColors(
+      next.doc.widgets[1]!,
+      next.results.get('w1')!.table,
+      next.doc.colors,
+      THEMES.light,
+    );
+    expect(second.get('France')).not.toBe(second.get('Germany'));
+  });
 });
 
 describe('cost of the colour check', () => {
@@ -531,69 +598,5 @@ describe('cost of the colour check', () => {
     } finally {
       spy.mockRestore();
     }
-  });
-
-  describe('colour lists', () => {
-    const measures = (lists: (string[] | undefined)[], colors?: ColorMap) =>
-      dash(
-        lists.map((list, i) => ({
-          id: `m${i}`,
-          config: { kind: 'line', x: 'day', y: ['revenue', 'cost'], ...(list ? { colors: list } : {}) },
-        })),
-        Object.fromEntries(lists.map((_, i) => [`m${i}`, [{ day: 'mon', revenue: 3, cost: 2 }]])),
-        colors,
-      );
-    const drawn = (d: ReturnType<typeof measures>, i: number) =>
-      Object.fromEntries(
-        drawnColors(d.doc.widgets[i]!, d.results.get(`m${i}`)!.table, d.doc.colors, THEMES.light),
-      );
-
-    it('keeps the colours two agreeing lists name, so nothing looks different', () => {
-      const d = measures([
-        ['positive', 'negative'],
-        ['positive', 'negative'],
-      ]);
-      const before = [drawn(d, 0), drawn(d, 1)];
-      const r = assignEntityColors(d.doc, d.results);
-      expect(r).toMatchObject({ added: ['cost', 'revenue'], conflicts: [], left: [] });
-      expect(r.colors).toEqual({ revenue: 'positive', cost: 'negative' });
-      const next = applyOps(d.doc, [{ op: 'setMeta', colors: r.colors }]).doc;
-      const after = { ...d, doc: next };
-      expect([drawn(after, 0), drawn(after, 1)]).toEqual(before);
-    });
-
-    it('takes the colours of a list for a chart that has automatic ones', () => {
-      const d = measures([['positive', 'negative'], undefined]);
-      expect(assignEntityColors(d.doc, d.results).colors).toEqual({ revenue: 'positive', cost: 'negative' });
-    });
-
-    it('leaves lists that disagree to the author', () => {
-      const d = measures([
-        ['positive', 'negative'],
-        ['negative', 'positive'],
-      ]);
-      const r = assignEntityColors(d.doc, d.results);
-      expect(r.conflicts).toEqual(['cost', 'revenue']);
-      expect(r.colors).toEqual({});
-    });
-  });
-
-  it('does not count neutral as belonging to another entity', () => {
-    const d = lines(
-      [
-        ['Poland', 'Slovakia'],
-        ['Poland', 'Slovakia'],
-      ],
-      undefined,
-      [{ Poland: 'neutral' }, { Slovakia: 'neutral' }],
-    );
-    const r = assignEntityColors(d.doc, d.results);
-    expect(r.conflicts).toEqual([]);
-    expect(r.colors).toEqual({ Poland: 'neutral', Slovakia: 'neutral' });
-    const disagree = lines([['Poland'], ['Poland']], undefined, [
-      { Poland: 'neutral' },
-      { Poland: 'accent-1' },
-    ]);
-    expect(assignEntityColors(disagree.doc, disagree.results).conflicts).toEqual(['Poland']);
   });
 });
