@@ -811,10 +811,14 @@ describe('snapshot budgets', () => {
     });
 
     it('draws the heaviest dashboard well within the render time limit', () => {
-      const started = Date.now();
-      renderDashboardPng(heavy(), new Map([['u', data]]));
+      // CPU time of this thread, not the clock: the full suite runs a file per core, and waiting for a core tripled
+      // the measured time. Both backstops are off: they leave charts out, which would hide budgets set too high.
+      const before = process.threadCpuUsage();
+      const noBackstops = { drawTimeMs: Number.POSITIVE_INFINITY, svgBytes: Number.POSITIVE_INFINITY };
+      renderDashboardPng(heavy(), new Map([['u', data]]), noBackstops);
+      const { user, system } = process.threadCpuUsage(before);
       // It took 5 s on a desktop and 7 s on the production NAS before the line budget and the lower mark budget.
-      expect(Date.now() - started).toBeLessThan(DRAW_TIME_MS);
+      expect((user + system) / 1000).toBeLessThan(DRAW_TIME_MS);
     }, 20_000);
 
     it('leaves out the charts left once the time or SVG size is spent, and says so', () => {
