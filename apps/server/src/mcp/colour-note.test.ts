@@ -1,4 +1,11 @@
-import { type ColorMap, DashboardDocSchema, type DatasetResult, inferTable } from '@patchbay/core';
+import {
+  applyOps,
+  assignEntityColors,
+  type ColorMap,
+  DashboardDocSchema,
+  type DatasetResult,
+  inferTable,
+} from '@patchbay/core';
 import { describe, expect, it } from 'vitest';
 import { colourNote } from './colour-note.ts';
 
@@ -118,5 +125,38 @@ describe('colourNote', () => {
     expect(colourNote(mapped.doc, mapped.results)).toBeNull();
     const single = lines([['Germany', 'Poland']]);
     expect(colourNote(single.doc, single.results)).toBeNull();
+  });
+
+  describe('with more entities than palette colours', () => {
+    // Ten entities in two or three widgets each; every widget stays below the fold limit.
+    const ten = () => [
+      ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'],
+      ['C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'],
+      ['A', 'B', 'I', 'J'],
+    ];
+
+    it('says which entities stay automatic, on a line of its own at the end', () => {
+      const { doc, results } = lines(ten());
+      const note = colourNote(doc, results)!.split('\n');
+      expect(note).toHaveLength(2);
+      expect(note[0]).toContain('Fix with apply_operations');
+      expect(note[1]).toBe('"I", "J" stay automatic: no palette colours are left.');
+    });
+
+    it('is null once the fix is applied, because only unfixable entities differ', () => {
+      const { doc, results } = lines(ten());
+      const next = applyOps(doc, [{ op: 'setMeta', colors: assignEntityColors(doc, results).colors }]).doc;
+      expect(colourNote(next, results)).toBeNull();
+    });
+
+    it('puts the fix, the choice and the entities left on their own lines', () => {
+      const { doc, results } = lines(ten(), undefined, [{ C: 'accent-6' }, { C: 'accent-7' }]);
+      const note = colourNote(doc, results)!.split('\n');
+      expect(note).toHaveLength(3);
+      expect(note[0]).toContain('Fix with apply_operations');
+      expect(note[1]).toMatch(/^Choose a colour for "C" with setMeta/);
+      expect(note[2]).toMatch(/^("[A-Z]", )*"[A-Z]" stays? automatic: no palette colours are left\.$/);
+      expect(note[1]).not.toContain('"I"');
+    });
   });
 });

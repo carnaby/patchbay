@@ -15,11 +15,15 @@ function names(list: string[]): string {
  */
 export function colourNote(doc: DashboardDoc, results: ReadonlyMap<string, DatasetResult>): string | null {
   const { mismatches, assignment } = reviewEntityColors(doc, results);
-  if (mismatches.length === 0) return null;
-  const { colors, added } = assignment;
+  const { colors, added, conflicts, left } = assignment;
   const fixed = new Set(added);
+  const clash = new Set(conflicts);
+  const stay = new Set(left);
   const fixable = mismatches.filter((n) => fixed.has(n));
-  const open = mismatches.filter((n) => !fixed.has(n));
+  const open = mismatches.filter((n) => clash.has(n));
+  const automatic = mismatches.filter((n) => stay.has(n));
+  // Entities that stay automatic cannot be helped, so they alone are no reason to speak.
+  if (fixable.length === 0 && open.length === 0) return null;
   const header = `Colours differ between widgets: ${names(mismatches)}.`;
   const lines: string[] = [];
   // The header names every entity once; the fix sentence goes first when there is one.
@@ -29,6 +33,11 @@ export function colourNote(doc: DashboardDoc, results: ReadonlyMap<string, Datas
   if (open.length) {
     const choose = `Choose ${open.length === 1 ? 'a colour' : 'colours'} for ${names(open)} with setMeta colors (it replaces the whole map, so keep the existing entries).`;
     lines.push(fixable.length ? choose : `${header} ${choose}`);
+  }
+  if (automatic.length) {
+    lines.push(
+      `${names(automatic)} ${automatic.length === 1 ? 'stays' : 'stay'} automatic: no palette colours are left.`,
+    );
   }
   return lines.join('\n');
 }
