@@ -7,7 +7,7 @@ import { type ColorMap, paletteSlot, seriesColors } from './colors.ts';
 import { mapEntities, mapRows } from './map-rows.ts';
 import { type DashboardDoc, MAX_COLOR_ENTRIES, type Widget } from './schema.ts';
 import type { DataTable } from './table.ts';
-import { type ChartTheme, resolveColor, THEMES } from './theme.ts';
+import { type ChartTheme, MAX_SERIES, resolveColor, THEMES } from './theme.ts';
 import type { DatasetResult } from './types.ts';
 
 /**
@@ -22,7 +22,26 @@ export function drawnColors(
   theme: ChartTheme,
   shared?: Shared,
 ): Map<string, string> {
-  const out = new Map<string, string>();
+  return new Map(drawnEntities(widget, table, entityColors, theme, shared).map((e) => [e.key, e.color]));
+}
+
+interface DrawnEntity {
+  key: string;
+  /** The colour it is drawn in. */
+  color: string;
+  /** The colour the widget's colour list gives it by position, as written; the dashboard map wins over a list. */
+  listed?: string;
+}
+
+/** `drawnColors` with what a colour list names, which the position in the widget's key order decides. */
+function drawnEntities(
+  widget: Widget,
+  table: DataTable,
+  entityColors: ColorMap | undefined,
+  theme: ChartTheme,
+  shared?: Shared,
+): DrawnEntity[] {
+  const out: DrawnEntity[] = [];
   if (table.rows.length === 0) return out;
   const has = (fields: (string | undefined)[]) =>
     fields.every((f) => f === undefined || table.columns.some((c) => c.name === f));
@@ -53,11 +72,13 @@ export function drawnColors(
     entityColors,
     other: folded ? OTHER : undefined,
   });
+  const list = Array.isArray(colors) && colors.length > 0 ? colors : undefined;
   keys.forEach((key, i) => {
     // Neither is an entity someone could name: "Other" stands for several (or is muted even when a value has the
     // name), "(empty)" is what a missing value is called.
     if (key === OTHER || key === '(empty)') return;
-    out.set(key, palette[i]!);
+    const listed = list && i < MAX_SERIES && !inMap(entityColors, key) ? list[i % list.length] : undefined;
+    out.push({ key, color: palette[i]!, ...(listed ? { listed } : {}) });
   });
   return out;
 }
@@ -79,7 +100,7 @@ interface EntityUse {
   widgets: number;
   /** What each widget draws it in (light theme). */
   drawn: Set<string>;
-  /** Colours widgets' own maps name for it. */
+  /** Colours widgets' own maps and colour lists name for it. */
   named: string[];
 }
 
@@ -111,13 +132,20 @@ function entityUse(doc: DashboardDoc, results: ReadonlyMap<string, DatasetResult
     };
     const own = widget.type === 'chart' || widget.type === 'map' ? widget.config.colors : undefined;
     const map = own && !Array.isArray(own) ? own : undefined;
-    for (const [entity, color] of drawnColors(widget, result.table, doc.colors, THEMES.light, shared)) {
+    for (const { key: entity, color, listed } of drawnEntities(
+      widget,
+      result.table,
+      doc.colors,
+      THEMES.light,
+      shared,
+    )) {
       if (!fitsMap(entity)) continue;
       const use = uses.get(entity) ?? { widgets: 0, drawn: new Set<string>(), named: [] };
       uses.set(entity, use);
       use.widgets++;
       use.drawn.add(color.toLowerCase());
-      if (map && Object.hasOwn(map, entity)) use.named.push(map[entity]!);
+      if (listed) use.named.push(listed);
+      else if (map && Object.hasOwn(map, entity)) use.named.push(map[entity]!);
     }
   }
   return uses;
@@ -155,7 +183,9 @@ function assign(doc: DashboardDoc, uses: Map<string, EntityUse>): EntityColorAss
     if (use.named.length === 0) automatic.push([name, use]);
     else if (
       use.named.every((c) => c.toLowerCase() === use.named[0]!.toLowerCase()) &&
-      !namings.some(([other, c]) => other !== name && sameColor(c, use.named[0]!))
+      // Grey is for things that are no entity, so several of them may wear it.
+      (use.named[0] === 'neutral' ||
+        !namings.some(([other, c]) => other !== name && sameColor(c, use.named[0]!)))
     ) {
       fromWidgets.push([name, use.named[0]!]);
     } else conflicts.push(name);
