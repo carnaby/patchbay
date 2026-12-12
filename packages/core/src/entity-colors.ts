@@ -4,7 +4,7 @@
  */
 import { chartEntities, OTHER } from './chart.ts';
 import { type ColorMap, seriesColors } from './colors.ts';
-import { mapEntities, mapRows } from './map.ts';
+import { mapEntities, mapRows } from './map-rows.ts';
 import type { Widget } from './schema.ts';
 import type { DataTable } from './table.ts';
 import type { ChartTheme } from './theme.ts';
@@ -50,8 +50,9 @@ export function drawnColors(
     other: folded ? OTHER : undefined,
   });
   keys.forEach((key, i) => {
-    // "(empty)" is what a missing value is called, not an entity someone could name.
-    if ((folded && key === OTHER) || key === '(empty)') return;
+    // Neither is an entity someone could name: "Other" stands for several (or is muted even when a value has the
+    // name), "(empty)" is what a missing value is called.
+    if (key === OTHER || key === '(empty)') return;
     out.set(key, palette[i]!);
   });
   return out;

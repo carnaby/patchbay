@@ -144,6 +144,13 @@ describe('drawnColors', () => {
     expect(keys).not.toContain('(empty)');
   });
 
+  it('leaves out a series value "Other" that nothing folded', () => {
+    const rows = days.flatMap((day) => ['Other', 'north', 'south'].map((region) => ({ day, region, a: 1 })));
+    const widget = chartWidget('w', { kind: 'line', x: 'day', y: ['a'], series: 'region' });
+    const keys = [...drawnColors(widget, inferTable(rows), undefined, THEMES.light).keys()].sort();
+    expect(keys).toEqual(['north', 'south']);
+  });
+
   it('draws nothing from an empty table or a missing column', () => {
     const line = chartWidget('l', { kind: 'line', x: 'day', y: ['a'], series: 'region' });
     const map = mapWidget('m', { lat: 'lat', lon: 'lon', series: 'region' });

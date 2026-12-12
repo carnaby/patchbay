@@ -8,13 +8,15 @@
  * with every page instead of the browser's lazily loaded map chunk.
  */
 
-import { type ChartBuildOptions, OTHER, seriesKeys } from './chart.ts';
-import { type ColorMap, mappedColor, seriesColors } from './colors.ts';
+import { type ChartBuildOptions, OTHER } from './chart.ts';
+import { seriesColors } from './colors.ts';
 import { DIMMED_OPACITY, rowSelected } from './cross-filter.ts';
 import { formatNumber, formatTime } from './format.ts';
+import { mapEntities, mapRows } from './map-rows.ts';
 import type { MapConfig } from './schema.ts';
 import { nightPolygon } from './solar.ts';
 
+export { mapEntities, mapRows } from './map-rows.ts';
 export { nightPolygon, subsolarPoint } from './solar.ts';
 
 import type { DataTable, Row, Scalar } from './table.ts';
@@ -41,21 +43,6 @@ export function escapeHtml(text: string): string {
     /[&<>"']/g,
     (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!,
   );
-}
-
-const isLat = (v: Scalar | undefined): v is number =>
-  typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 90;
-const isLon = (v: Scalar | undefined): v is number =>
-  typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 180;
-
-/**
- * The rows a map draws, in table order: the newest `maxPoints` (as charts keep them), minus rows whose coordinates
- * are missing or out of range. `skipped` counts those, so a wrong column choice shows up in the description.
- */
-export function mapRows(config: MapConfig, table: DataTable): { rows: Row[]; skipped: number } {
-  const recent = table.rows.length > config.maxPoints ? table.rows.slice(-config.maxPoints) : table.rows;
-  const rows = recent.filter((r) => isLat(r[config.lat]) && isLon(r[config.lon]));
-  return { rows, skipped: recent.length - rows.length };
 }
 
 /**
@@ -217,22 +204,6 @@ function dotSize(value: Scalar | undefined, range: { min: number; max: number })
   const a = SIZE_RANGE.min ** 2;
   const b = SIZE_RANGE.max ** 2;
   return Math.sqrt(a + (b - a) * Math.min(1, Math.max(0, t)));
-}
-
-/**
- * The entities a map draws (`rows` are the ones `mapRows` keeps), split and folded as charts split series. Without
- * `series` there is one unnamed group.
- */
-export function mapEntities(
-  config: MapConfig,
-  rows: readonly Row[],
-  entityColors: ColorMap | undefined,
-): { keys: string[]; folded: boolean } {
-  if (!config.series) return { keys: [''], folded: false };
-  return seriesKeys(
-    rows.map((r) => r[config.series!] ?? null),
-    (k) => mappedColor(k, config.colors, entityColors) !== undefined,
-  );
 }
 
 export function buildMapOption(
