@@ -1,5 +1,14 @@
-import { describe, expect, it } from 'vitest';
-import { buildChartOption, CHART_KINDS, ChartConfigSchema, inferTable, THEMES } from './index.ts';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  buildChartOption,
+  CHART_KINDS,
+  ChartConfigSchema,
+  inferTable,
+  MAX_SERIES,
+  OTHER,
+  seriesKeys,
+  THEMES,
+} from './index.ts';
 
 type Axis = { type: string; min?: number; max?: number };
 
@@ -369,5 +378,82 @@ describe('stacked long-format series on a time axis', () => {
       series: { showSymbol: boolean }[];
     };
     expect(option.series.map((s) => s.showSymbol)).toEqual([true, true]);
+  });
+});
+
+describe('seriesKeys', () => {
+  /** What it did before it stopped sorting every value: the reference the fast version has to equal. */
+  function fullSort(values: (string | number | null)[], named: (key: string) => boolean) {
+    const order = (a: string, b: string) => a.localeCompare(b, 'en', { numeric: true });
+    const seen: string[] = [];
+    const set = new Set<string>();
+    for (const v of values) {
+      const k = v === null ? '(empty)' : String(v);
+      if (!set.has(k)) {
+        set.add(k);
+        seen.push(k);
+      }
+    }
+    seen.sort(order);
+    if (seen.length <= MAX_SERIES) return { keys: seen, folded: false };
+    const kept = [...seen.filter(named), ...seen.filter((k) => !named(k))].slice(0, MAX_SERIES - 1);
+    return { keys: [...kept.sort(order), OTHER], folded: true };
+  }
+
+  it('equals the full sort, ties under numeric collation and named keys included', () => {
+    // Small seeded generator: the same inputs on every run.
+    let seed = 12_345;
+    const random = (n: number) => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return seed % n;
+    };
+    // "1", "01" and "001" compare equal; so do the numbers 7 and "07".
+    const pool = [
+      '1',
+      '01',
+      '001',
+      '2',
+      '02',
+      '10',
+      '010',
+      'a',
+      'A',
+      'a1',
+      'a01',
+      'b',
+      'B',
+      '(empty)',
+      'Other',
+    ];
+    for (let round = 0; round < 300; round++) {
+      const size = 1 + random(40);
+      const values = Array.from({ length: size }, (): string | number | null => {
+        const pick = random(10);
+        if (pick === 0) return null;
+        if (pick === 1) return random(12);
+        if (pick < 4) return `s${random(30)}`;
+        return pool[random(pool.length)]!;
+      });
+      const namedSet = new Set(Array.from({ length: random(12) }, () => String(pool[random(pool.length)])));
+      for (let n = 0; n < 6; n++) namedSet.add(`s${random(30)}`);
+      const named = (k: string) => namedSet.has(k);
+      expect(seriesKeys(values, named), `round ${round}`).toEqual(fullSort(values, named));
+      expect(
+        seriesKeys(values, () => false),
+        `round ${round} unnamed`,
+      ).toEqual(fullSort(values, () => false));
+    }
+  });
+
+  it('does not sort every value with localeCompare', () => {
+    const values = Array.from({ length: 5_000 }, (_, i) => `name-${(i * 7919) % 100_003}`);
+    const spy = vi.spyOn(String.prototype, 'localeCompare');
+    try {
+      const { keys } = seriesKeys(values, () => false);
+      expect(spy).not.toHaveBeenCalled();
+      expect(keys).toHaveLength(MAX_SERIES);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

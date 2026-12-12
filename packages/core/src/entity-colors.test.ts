@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   applyOps,
   assignEntityColors,
@@ -10,6 +10,7 @@ import {
   drawnColors,
   inferTable,
   MAX_COLOR_ENTRIES,
+  reviewEntityColors,
   THEMES,
   WidgetSchema,
 } from './index.ts';
@@ -473,5 +474,62 @@ describe('assignEntityColors and colourMismatches', () => {
     );
     expect(assignEntityColors(doc, results)).toMatchObject({ shared: 2, added: ['Poland', 'Slovakia'] });
     expect(colourMismatches(doc, results)).toEqual([]);
+  });
+});
+
+describe('cost of the colour check', () => {
+  // 60 line charts over 30 datasets of 10,000 rows with 450 distinct series values, most of them shared.
+  const heavy = () => {
+    const ids = Array.from({ length: 30 }, (_, d) => `d${d}`);
+    const doc = DashboardDocSchema.parse({
+      schemaVersion: 1,
+      title: 't',
+      datasets: ids.map((id) => ({ id, name: id, source: { kind: 'inline', rows: [] }, transforms: [] })),
+      widgets: ids.flatMap((id) =>
+        ['a', 'b'].map((w) => ({
+          id: `${w}-${id}`,
+          type: 'chart',
+          datasetId: id,
+          // A different limit for the second chart: its rows are not the first one's.
+          config: {
+            kind: 'line',
+            x: 'day',
+            y: ['n'],
+            series: 'country',
+            maxPoints: w === 'a' ? 5_000 : 9_000,
+          },
+        })),
+      ),
+    });
+    const results = new Map<string, DatasetResult>();
+    ids.forEach((id, d) => {
+      const rows = Array.from({ length: 10_000 }, (_, i) => ({
+        day: i,
+        country: `c${(i * 7 + d * 150) % 450}`,
+        n: i,
+      }));
+      results.set(id, {
+        datasetId: id,
+        table: inferTable(rows),
+        fetchedAt: '2026-12-12T00:00:00Z',
+        hash: id,
+        truncated: false,
+      });
+    });
+    return { doc, results };
+  };
+
+  it('compares names with one collator and gives both answers from one scan', () => {
+    // localeCompare with options builds a collator per comparison: 1,000 series values took over a second.
+    const spy = vi.spyOn(String.prototype, 'localeCompare');
+    try {
+      const { doc, results } = heavy();
+      const review = reviewEntityColors(doc, results);
+      expect(spy).not.toHaveBeenCalled();
+      expect(review.mismatches).toEqual(colourMismatches(doc, results));
+      expect(review.assignment).toEqual(assignEntityColors(doc, results));
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

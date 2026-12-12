@@ -2,7 +2,7 @@
  * Which entities a widget draws and in which colour, asked of the same functions the option builders use, so the
  * answer cannot drift from what is on screen.
  */
-import { byName, chartEntities, OTHER } from './chart.ts';
+import { byName, chartEntities, OTHER, type Shared } from './chart.ts';
 import { type ColorMap, paletteSlot, seriesColors } from './colors.ts';
 import { mapEntities, mapRows } from './map-rows.ts';
 import { type DashboardDoc, MAX_COLOR_ENTRIES, type Widget } from './schema.ts';
@@ -20,6 +20,7 @@ export function drawnColors(
   table: DataTable,
   entityColors: ColorMap | undefined,
   theme: ChartTheme,
+  shared?: Shared,
 ): Map<string, string> {
   const out = new Map<string, string>();
   if (table.rows.length === 0) return out;
@@ -35,13 +36,13 @@ export function drawnColors(
     // Radar ignores `series`, so only its y columns can be entities.
     const split = c.series !== undefined && c.kind !== 'radar';
     if (!proportion && !split && c.y.length < 2) return out;
-    entities = chartEntities(c, table, entityColors);
+    entities = chartEntities(c, table, entityColors, shared);
     colors = c.colors;
   } else if (widget.type === 'map') {
     const c = widget.config;
     if (!c.series) return out;
     if (!has([c.lat, c.lon, c.series, c.size, c.color, c.label])) return out;
-    entities = mapEntities(c, mapRows(c, table).rows, entityColors);
+    entities = mapEntities(c, mapRows(c, table).rows, entityColors, shared);
     colors = c.colors;
   } else {
     return out;
@@ -94,13 +95,23 @@ const sameColor = (a: string, b: string) =>
 /** Every entity the widgets with data draw. A widget without a result, or with nothing to draw, counts for nothing. */
 function entityUse(doc: DashboardDoc, results: ReadonlyMap<string, DatasetResult>): Map<string, EntityUse> {
   const uses = new Map<string, EntityUse>();
+  // Widgets on one dataset, column and point limit would each scan the same rows for the same distinct values.
+  const memo = new Map<string, string[]>();
   for (const widget of doc.widgets) {
     if (!('datasetId' in widget)) continue;
     const result = results.get(widget.datasetId);
     if (!result) continue;
+    const shared: Shared = (key, compute) => {
+      const id = `${widget.datasetId}\0${key}`;
+      const known = memo.get(id);
+      if (known) return known;
+      const fresh = compute();
+      memo.set(id, fresh);
+      return fresh;
+    };
     const own = widget.type === 'chart' || widget.type === 'map' ? widget.config.colors : undefined;
     const map = own && !Array.isArray(own) ? own : undefined;
-    for (const [entity, color] of drawnColors(widget, result.table, doc.colors, THEMES.light)) {
+    for (const [entity, color] of drawnColors(widget, result.table, doc.colors, THEMES.light, shared)) {
       if (!fitsMap(entity)) continue;
       const use = uses.get(entity) ?? { widgets: 0, drawn: new Set<string>(), named: [] };
       uses.set(entity, use);
@@ -122,7 +133,10 @@ export function assignEntityColors(
   doc: DashboardDoc,
   results: ReadonlyMap<string, DatasetResult>,
 ): EntityColorAssignment {
-  const uses = entityUse(doc, results);
+  return assign(doc, entityUse(doc, results));
+}
+
+function assign(doc: DashboardDoc, uses: Map<string, EntityUse>): EntityColorAssignment {
   const colors: ColorMap = { ...doc.colors };
   const shared = [...uses.values()].filter((u) => u.widgets >= 2).length;
   const candidates = [...uses]
@@ -196,8 +210,21 @@ export function assignEntityColors(
  * names is never reported: a difference then comes from a widget's own colour, which someone chose.
  */
 export function colourMismatches(doc: DashboardDoc, results: ReadonlyMap<string, DatasetResult>): string[] {
-  return [...entityUse(doc, results)]
+  return mismatching(doc, entityUse(doc, results));
+}
+
+function mismatching(doc: DashboardDoc, uses: Map<string, EntityUse>): string[] {
+  return [...uses]
     .filter(([name, u]) => u.widgets >= 2 && u.drawn.size > 1 && !inMap(doc.colors, name))
     .map(([name]) => name)
     .sort(byName);
+}
+
+/** Both answers from one scan of the data: for callers that need the mismatches and the map that fixes them. */
+export function reviewEntityColors(
+  doc: DashboardDoc,
+  results: ReadonlyMap<string, DatasetResult>,
+): { mismatches: string[]; assignment: EntityColorAssignment } {
+  const uses = entityUse(doc, results);
+  return { mismatches: mismatching(doc, uses), assignment: assign(doc, uses) };
 }

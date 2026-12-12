@@ -3,7 +3,7 @@
  * them, and importing map.ts from the index would put the map option builder into every bundle instead of the
  * browser's lazily loaded map chunk. map.ts re-exports both, so `@patchbay/core/map` keeps offering them.
  */
-import { seriesKeys } from './chart.ts';
+import { distinctKeys, foldKeys, type Shared } from './chart.ts';
 import { type ColorMap, mappedColor } from './colors.ts';
 import type { MapConfig } from './schema.ts';
 import type { DataTable, Row, Scalar } from './table.ts';
@@ -31,10 +31,15 @@ export function mapEntities(
   config: MapConfig,
   rows: readonly Row[],
   entityColors: ColorMap | undefined,
+  shared?: Shared,
 ): { keys: string[]; folded: boolean } {
   if (!config.series) return { keys: [''], folded: false };
-  return seriesKeys(
-    rows.map((r) => r[config.series!] ?? null),
+  const series = config.series;
+  const distinct = () => distinctKeys(rows.map((r) => r[series] ?? null));
+  return foldKeys(
+    shared
+      ? shared(`map\0${config.lat}\0${config.lon}\0${series}\0${config.maxPoints}`, distinct)
+      : distinct(),
     (k) => mappedColor(k, config.colors, entityColors) !== undefined,
   );
 }
