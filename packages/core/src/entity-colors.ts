@@ -2,12 +2,13 @@
  * Which entities a widget draws and in which colour, asked of the same functions the option builders use, so the
  * answer cannot drift from what is on screen.
  */
-import { chartEntities, OTHER } from './chart.ts';
-import { type ColorMap, seriesColors } from './colors.ts';
+import { byName, chartEntities, OTHER } from './chart.ts';
+import { type ColorMap, paletteSlot, seriesColors } from './colors.ts';
 import { mapEntities, mapRows } from './map-rows.ts';
-import type { Widget } from './schema.ts';
+import { type DashboardDoc, MAX_COLOR_ENTRIES, type Widget } from './schema.ts';
 import type { DataTable } from './table.ts';
-import type { ChartTheme } from './theme.ts';
+import { type ChartTheme, THEMES } from './theme.ts';
+import type { DatasetResult } from './types.ts';
 
 /**
  * Entity -> colour as the widget draws it in `theme`, without "Other" (it stands for several entities, not one).
@@ -58,4 +59,131 @@ export function drawnColors(
     out.set(key, palette[i]!);
   });
   return out;
+}
+
+export interface EntityColorAssignment {
+  /** The full merged map for setMeta, existing entries included. */
+  colors: ColorMap;
+  /** Entities two or more widgets draw, coloured before or not. */
+  shared: number;
+  added: string[];
+  /** Widgets' own colours disagree, so the author has to choose. */
+  conflicts: string[];
+  /** Shared, but no palette slot or map entry was left. */
+  left: string[];
+}
+
+interface EntityUse {
+  /** How many widgets draw the entity. */
+  widgets: number;
+  /** What each widget draws it in (light theme). */
+  drawn: Set<string>;
+  /** Colours widgets' own maps name for it. */
+  named: string[];
+}
+
+/** Every entity the widgets with data draw. A widget without a result, or with nothing to draw, counts for nothing. */
+function entityUse(doc: DashboardDoc, results: ReadonlyMap<string, DatasetResult>): Map<string, EntityUse> {
+  const uses = new Map<string, EntityUse>();
+  for (const widget of doc.widgets) {
+    if (!('datasetId' in widget)) continue;
+    const result = results.get(widget.datasetId);
+    if (!result) continue;
+    const own = widget.type === 'chart' || widget.type === 'map' ? widget.config.colors : undefined;
+    const map = own && !Array.isArray(own) ? own : undefined;
+    for (const [entity, color] of drawnColors(widget, result.table, doc.colors, THEMES.light)) {
+      const use = uses.get(entity) ?? { widgets: 0, drawn: new Set<string>(), named: [] };
+      uses.set(entity, use);
+      use.widgets++;
+      use.drawn.add(color.toLowerCase());
+      if (map && Object.hasOwn(map, entity)) use.named.push(map[entity]!);
+    }
+  }
+  return uses;
+}
+
+const inMap = (colors: ColorMap | undefined, entity: string) => !!colors && Object.hasOwn(colors, entity);
+
+/** The colour map holds only non-empty names of at most 200 characters, and `__proto__` would be dropped. */
+const fitsMap = (name: string) => name.length >= 1 && name.length <= 200 && name !== '__proto__';
+
+/**
+ * One colour for every entity that several widgets draw, added to what `doc.colors` already holds. Nothing existing
+ * changes; what a widget's own map names is taken over when its widgets agree and left to the author when not.
+ */
+export function assignEntityColors(
+  doc: DashboardDoc,
+  results: ReadonlyMap<string, DatasetResult>,
+): EntityColorAssignment {
+  const uses = entityUse(doc, results);
+  const colors: ColorMap = { ...doc.colors };
+  const shared = [...uses.values()].filter((u) => u.widgets >= 2).length;
+  const candidates = [...uses]
+    .filter(([name, u]) => u.widgets >= 2 && fitsMap(name) && !inMap(doc.colors, name))
+    .sort(([a], [b]) => byName(a, b));
+
+  const conflicts: string[] = [];
+  const fromWidgets: [string, string][] = [];
+  const automatic: [string, EntityUse][] = [];
+  for (const [name, use] of candidates) {
+    if (use.named.length === 0) automatic.push([name, use]);
+    else if (use.named.every((c) => c.toLowerCase() === use.named[0]!.toLowerCase())) {
+      fromWidgets.push([name, use.named[0]!]);
+    } else conflicts.push(name);
+  }
+
+  let room = MAX_COLOR_ENTRIES - Object.keys(colors).length;
+  const added: string[] = [];
+  const left: string[] = [];
+  const taken = new Set<number>();
+  const take = (color: string) => {
+    for (const theme of [THEMES.light, THEMES.dark]) taken.add(paletteSlot(color, theme));
+  };
+  for (const color of Object.values(colors)) take(color);
+
+  for (const [name, color] of fromWidgets) {
+    if (room <= 0) {
+      left.push(name);
+      continue;
+    }
+    colors[name] = color;
+    take(color);
+    added.push(name);
+    room--;
+  }
+
+  const free = THEMES.light.categorical.map((_, i) => i).filter((i) => !taken.has(i));
+  // Entities in more widgets win a scarce slot; the slots then go out in name order, so a chart that draws exactly
+  // these entities looks as it did before.
+  const ranked = [...automatic].sort(([a, x], [b, y]) => y.widgets - x.widgets || byName(a, b));
+  const capacity = Math.max(0, Math.min(free.length, room));
+  const winners = new Set(ranked.slice(0, capacity).map(([name]) => name));
+  let next = 0;
+  for (const [name] of automatic) {
+    if (!winners.has(name)) {
+      left.push(name);
+      continue;
+    }
+    colors[name] = `accent-${free[next++]! + 1}` as ColorMap[string];
+    added.push(name);
+  }
+
+  return {
+    colors,
+    shared,
+    added: added.sort(byName),
+    conflicts,
+    left: left.sort(byName),
+  };
+}
+
+/**
+ * Entities that two or more widgets draw in different colours (light theme), in name order. One that `doc.colors`
+ * names is never reported: a difference then comes from a widget's own colour, which someone chose.
+ */
+export function colourMismatches(doc: DashboardDoc, results: ReadonlyMap<string, DatasetResult>): string[] {
+  return [...entityUse(doc, results)]
+    .filter(([name, u]) => u.widgets >= 2 && u.drawn.size > 1 && !inMap(doc.colors, name))
+    .map(([name]) => name)
+    .sort(byName);
 }

@@ -1,5 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { buildChartOption, type ColorMap, drawnColors, inferTable, THEMES, WidgetSchema } from './index.ts';
+import {
+  applyOps,
+  assignEntityColors,
+  buildChartOption,
+  type ColorMap,
+  colourMismatches,
+  DashboardDocSchema,
+  type DatasetResult,
+  drawnColors,
+  inferTable,
+  MAX_COLOR_ENTRIES,
+  THEMES,
+  WidgetSchema,
+} from './index.ts';
 import { buildMapOption } from './map.ts';
 
 type Item = { name?: string; itemStyle?: { color?: string } };
@@ -194,5 +207,198 @@ describe('drawnColors', () => {
       'x',
       'y',
     ]);
+  });
+});
+
+type Data = unknown[] | null | 'error';
+type Spot = { id: string; type?: 'chart' | 'map'; config: Record<string, unknown> };
+
+/** A dashboard with one dataset per key of `data` (null: no result yet, 'error': failed without rows). */
+function dash(widgets: Spot[], data: Record<string, Data>, colors?: ColorMap) {
+  const doc = DashboardDocSchema.parse({
+    schemaVersion: 1,
+    title: 't',
+    datasets: Object.keys(data).map((id) => ({
+      id,
+      name: id,
+      source: { kind: 'inline', rows: [] },
+      transforms: [],
+    })),
+    widgets: widgets.map((w) => ({ id: w.id, type: w.type ?? 'chart', datasetId: w.id, config: w.config })),
+    colors,
+  });
+  const results = new Map<string, DatasetResult>();
+  for (const [id, rows] of Object.entries(data)) {
+    if (rows === null) continue;
+    results.set(id, {
+      datasetId: id,
+      table: inferTable(rows === 'error' ? [] : rows),
+      fetchedAt: '2026-12-12T00:00:00Z',
+      hash: id,
+      truncated: false,
+      ...(rows === 'error' ? { error: 'boom' } : {}),
+    });
+  }
+  return { doc, results };
+}
+
+const rowsOf = (entities: unknown[]) =>
+  ['mon', 'tue'].flatMap((day) => entities.map((country, i) => ({ day, country, n: i + 1, lat: i, lon: i })));
+
+/** One line chart with `series: 'country'` per entity set, each on its own dataset. */
+function lines(sets: unknown[][], colors?: ColorMap, own: (ColorMap | undefined)[] = []) {
+  const data: Record<string, Data> = {};
+  const widgets = sets.map((set, i): Spot => {
+    data[`w${i}`] = rowsOf(set);
+    return {
+      id: `w${i}`,
+      config: { kind: 'line', x: 'day', y: ['n'], series: 'country', ...(own[i] ? { colors: own[i] } : {}) },
+    };
+  });
+  return dash(widgets, data, colors);
+}
+
+describe('assignEntityColors and colourMismatches', () => {
+  const trio = [
+    ['Germany', 'Poland', 'Slovakia'],
+    ['Poland', 'Slovakia'],
+  ];
+
+  it('gives shared entities one colour in every widget', () => {
+    const { doc, results } = lines(trio);
+    expect(colourMismatches(doc, results)).toEqual(['Poland', 'Slovakia']);
+    const r = assignEntityColors(doc, results);
+    expect(r).toEqual({
+      colors: { Poland: 'accent-1', Slovakia: 'accent-2' },
+      shared: 2,
+      added: ['Poland', 'Slovakia'],
+      conflicts: [],
+      left: [],
+    });
+    const next = applyOps(doc, [{ op: 'setMeta', colors: r.colors }]).doc;
+    expect(colourMismatches(next, results)).toEqual([]);
+    // A second run has nothing to add.
+    expect(assignEntityColors(next, results)).toMatchObject({ shared: 2, added: [], colors: r.colors });
+  });
+
+  it('keeps existing colours and their slots', () => {
+    const { doc, results } = lines(trio, { Germany: 'accent-1', Poland: '#eb6834' });
+    // #eb6834 is slot 2 in the light theme.
+    expect(assignEntityColors(doc, results).colors).toEqual({
+      Germany: 'accent-1',
+      Poland: '#eb6834',
+      Slovakia: 'accent-3',
+    });
+  });
+
+  it('returns the existing map untouched when nothing is added', () => {
+    const { doc, results } = lines([['a'], ['b']], { x: 'accent-4' });
+    expect(assignEntityColors(doc, results)).toEqual({
+      colors: { x: 'accent-4' },
+      shared: 0,
+      added: [],
+      conflicts: [],
+      left: [],
+    });
+    const bare = lines([['a'], ['b']]);
+    expect(assignEntityColors(bare.doc, bare.results).colors).toEqual({});
+  });
+
+  it('takes a colour widgets already name', () => {
+    const { doc, results } = lines(trio, undefined, [{ Slovakia: 'accent-6' }, undefined]);
+    expect(assignEntityColors(doc, results).colors).toEqual({ Poland: 'accent-1', Slovakia: 'accent-6' });
+  });
+
+  it('leaves a disagreement to the author', () => {
+    const { doc, results } = lines(trio, undefined, [{ Slovakia: 'accent-6' }, { Slovakia: 'accent-7' }]);
+    const r = assignEntityColors(doc, results);
+    expect(r.conflicts).toEqual(['Slovakia']);
+    expect(r.colors).toEqual({ Poland: 'accent-1' });
+    expect(r.colors).not.toHaveProperty('Slovakia');
+  });
+
+  it('treats the same colour in different letter case as agreement', () => {
+    const { doc, results } = lines(trio, undefined, [{ Slovakia: '#EB6834' }, { Slovakia: '#eb6834' }]);
+    const r = assignEntityColors(doc, results);
+    expect(r.conflicts).toEqual([]);
+    expect(r.colors.Slovakia?.toLowerCase()).toBe('#eb6834');
+  });
+
+  it('prefers entities in more widgets when the palette runs out', () => {
+    const letters = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'];
+    const pairs = [0, 2, 4, 6, 8].map((i) => letters.slice(i, i + 2));
+    const { doc, results } = lines([...pairs, ...pairs, ['I', 'J']]);
+    const r = assignEntityColors(doc, results);
+    expect(r.added).toEqual(['A', 'B', 'C', 'D', 'E', 'F', 'I', 'J']);
+    expect(r.colors.I).toBe('accent-7');
+    expect(r.left).toEqual(['G', 'H']);
+    expect(r.shared).toBe(10);
+  });
+
+  it('skips names the map cannot hold', () => {
+    const odd = ['', 'x'.repeat(201), '__proto__', 'Poland'];
+    const { doc, results } = lines([odd, odd]);
+    const r = assignEntityColors(doc, results);
+    expect(r.added).toEqual(['Poland']);
+    expect(Object.getPrototypeOf(r.colors)).toBe(Object.prototype);
+    expect(() => applyOps(doc, [{ op: 'setMeta', colors: r.colors }])).not.toThrow();
+  });
+
+  it('stays within the map size', () => {
+    const existing = Object.fromEntries(
+      Array.from({ length: MAX_COLOR_ENTRIES - 1 }, (_, i) => [`e${i}`, 'neutral' as const]),
+    );
+    const { doc, results } = lines(
+      [
+        ['a', 'b'],
+        ['a', 'b'],
+      ],
+      existing,
+    );
+    const r = assignEntityColors(doc, results);
+    expect(r.added).toHaveLength(1);
+    expect(r.left).toHaveLength(1);
+    expect(Object.keys(r.colors)).toHaveLength(MAX_COLOR_ENTRIES);
+  });
+
+  it('treats 2026 and "2026" as one entity', () => {
+    const { doc, results } = lines([
+      [2026, 2027],
+      ['2026', 'x'],
+    ]);
+    expect(assignEntityColors(doc, results).added).toEqual(['2026']);
+  });
+
+  it('counts charts and maps alike', () => {
+    const rows = rowsOf(['Poland', 'Slovakia']);
+    const { doc, results } = dash(
+      [
+        { id: 'pie', config: { kind: 'pie', x: 'country', y: ['n'] } },
+        { id: 'map', type: 'map', config: { lat: 'lat', lon: 'lon', series: 'country' } },
+      ],
+      { pie: rows, map: rows },
+    );
+    expect(assignEntityColors(doc, results).added).toEqual(['Poland', 'Slovakia']);
+  });
+
+  it("does not report a widget's own colour as a disagreement", () => {
+    const set = ['Poland'];
+    const { doc, results } = lines([set, set], { Poland: 'accent-1' }, [{ Poland: 'negative' }, undefined]);
+    expect(colourMismatches(doc, results)).toEqual([]);
+  });
+
+  it('ignores widgets without data', () => {
+    const rows = rowsOf(['Poland', 'Slovakia']);
+    const { doc, results } = dash(
+      [
+        { id: 'a', config: { kind: 'line', x: 'day', y: ['n'], series: 'country' } },
+        { id: 'b', config: { kind: 'line', x: 'day', y: ['n'], series: 'country' } },
+        { id: 'missing', config: { kind: 'line', x: 'day', y: ['n'], series: 'country' } },
+        { id: 'failed', config: { kind: 'line', x: 'day', y: ['n'], series: 'country' } },
+      ],
+      { a: rows, b: rows, missing: null, failed: 'error' },
+    );
+    expect(assignEntityColors(doc, results)).toMatchObject({ shared: 2, added: ['Poland', 'Slovakia'] });
+    expect(colourMismatches(doc, results)).toEqual([]);
   });
 });

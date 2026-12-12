@@ -68,7 +68,7 @@ function tooltip(theme: ChartTheme, trigger: 'axis' | 'item', config: ChartConfi
   };
 }
 
-const byName = (a: string, b: string) => a.localeCompare(b, 'en', { numeric: true });
+export const byName = (a: string, b: string) => a.localeCompare(b, 'en', { numeric: true });
 
 /**
  * Distinct values sorted by name, folding the tail into "Other". Keys with a colour of their own are kept out of
