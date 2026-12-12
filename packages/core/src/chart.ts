@@ -110,8 +110,8 @@ export function chartEntities(
       return { keys: [], folded: false };
     case 'pie':
     case 'donut': {
-      const { items, folded } = proportionItems(config, { ...table, rows });
-      return { keys: items.map((i) => i.name).sort(byName), folded };
+      const { names, folded } = proportionItems(config, { ...table, rows });
+      return { keys: names, folded };
     }
     case 'radar':
       return { keys: config.y, folded: false };
@@ -510,7 +510,7 @@ function widenForLines(axis: Option, config: ChartConfig, values: number[]) {
 function proportionItems(
   config: ChartConfig,
   table: DataTable,
-): { items: { name: string; value: number }[]; folded: boolean } {
+): { items: { name: string; value: number }[]; names: string[]; folded: boolean } {
   const y = config.y[0]!;
   const totals = new Map<string, number>();
   for (const row of table.rows) {
@@ -527,7 +527,9 @@ function proportionItems(
       items = [...items.slice(0, limit - 1), { name: OTHER, value: rest }];
     }
   }
-  return { items, folded: items.some((i) => i.name === OTHER) && !totals.has(OTHER) };
+  // Sorted by label: slices take their colour from the label, so this order decides which entity gets which.
+  const names = items.map((i) => i.name).sort(byName);
+  return { items, names, folded: items.some((i) => i.name === OTHER) && !totals.has(OTHER) };
 }
 
 function proportionOption(
@@ -543,8 +545,7 @@ function proportionOption(
   if (config.kind !== 'funnel') {
     // Slices stay sorted by value but take their colour from the label, so two slices whose values cross keep
     // their colours. The surface-coloured border keeps neighbours apart now that they are not adjacent slots.
-    const { folded } = proportion;
-    const names = items.map((i) => i.name).sort(byName);
+    const { folded, names } = proportion;
     const colors = seriesColors(names, config.colors, theme, {
       entityColors: opts.entityColors,
       other: folded ? OTHER : undefined,

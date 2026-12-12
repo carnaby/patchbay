@@ -68,6 +68,25 @@ const specs: Spec[] = [
     widget: mapWidget('map', { lat: 'lat', lon: 'lon', series: 'region' }),
     table: mapTable,
   },
+  {
+    label: 'donut',
+    widget: chartWidget('donut', { kind: 'donut', x: 'label', y: ['a'] }),
+    table: pieTable,
+  },
+  {
+    label: 'map with ten series (folded)',
+    widget: mapWidget('manymap', { lat: 'lat', lon: 'lon', series: 'name' }),
+    table: manyTable,
+  },
+  {
+    label: 'pie with a real "Other" label',
+    widget: chartWidget('otherpie', { kind: 'pie', x: 'label', y: ['a'] }),
+    table: inferTable([
+      { label: 'Other', a: 5 },
+      { label: 'north', a: 4 },
+      { label: 'south', a: 3 },
+    ]),
+  },
 ];
 
 /** Name and colour of everything the built option draws, read the way a browser or the PNG renderer would. */
@@ -128,6 +147,8 @@ describe('drawnColors', () => {
       chartWidget('funnel', { kind: 'funnel', x: 'day', y: ['a'] }),
       mapWidget('plain', { lat: 'lat', lon: 'lon' }),
       chartWidget('lone', { kind: 'line', x: 'day', y: ['a'] }),
+      // Radar ignores `series`, which the editor keeps when a split line chart is switched to radar.
+      chartWidget('radar-series', { kind: 'radar', x: 'day', y: ['a'], series: 'region' }),
     ];
     for (const w of others) expect(drawnColors(w, seriesTable, undefined, THEMES.light).size, w.id).toBe(0);
   });

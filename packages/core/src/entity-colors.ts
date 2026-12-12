@@ -31,7 +31,9 @@ export function drawnColors(
     const c = widget.config;
     if (!has([c.x, ...c.y, c.series])) return out;
     const proportion = c.kind === 'pie' || c.kind === 'donut';
-    if (!proportion && !c.series && c.y.length < 2) return out;
+    // Radar ignores `series`, so only its y columns can be entities.
+    const split = c.series !== undefined && c.kind !== 'radar';
+    if (!proportion && !split && c.y.length < 2) return out;
     entities = chartEntities(c, table, entityColors);
     colors = c.colors;
   } else if (widget.type === 'map') {
