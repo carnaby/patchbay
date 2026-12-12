@@ -1396,6 +1396,18 @@ describe('MCP tools', () => {
     expect(reference).toContain('Source dataset "<id>" failed');
   });
 
+  it('keeps the instructions and tool descriptions short enough for clients to show whole', async () => {
+    // Claude Code and claude.ai cut the instructions at 4,096 characters without an error, so the model never sees
+    // the end. The limits leave a reserve; put details into get_reference instead of raising them.
+    const instructions = client.getInstructions() ?? '';
+    expect(instructions).toContain('Patchbay builds live data dashboards');
+    expect(instructions.length).toBeLessThanOrEqual(3600);
+
+    const { tools } = await client.listTools();
+    expect(tools.length).toBeGreaterThan(0);
+    for (const tool of tools) expect((tool.description ?? '').length, tool.name).toBeLessThanOrEqual(1800);
+  });
+
   it('keeps tools/list compact', async () => {
     const list = await client.listTools();
     // Every client pays for this on every connection. It was 55.7 KB before shared subschemas were emitted once;
