@@ -6,6 +6,11 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
 
 ## [Unreleased]
 
+### Added
+
+- `render_snapshot` of a whole dashboard tells agents that may edit it when the same entity has different colours in
+  different widgets, and gives the `setMeta` operation that fixes it.
+
 ## [0.4.1] - 2026-12-07
 
 ### Changed

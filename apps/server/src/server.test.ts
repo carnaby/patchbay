@@ -2020,6 +2020,69 @@ describe('MCP tools', () => {
     expect(snap.isError).toBeFalsy();
   });
 
+  it('names entities whose colours differ, until the suggested operation is applied', async () => {
+    const agent = await ownClient('colour-note-agent@example.com');
+    const { dashboardId } = JSON.parse(
+      text(await agent.callTool({ name: 'create_dashboard', arguments: { title: 'C' } })),
+    );
+    const rowsOf = (countries: string[]) =>
+      ['mon', 'tue'].flatMap((day) => countries.map((country, n) => ({ day, country, n: n + 1 })));
+    const chart = (id: string) => ({
+      op: 'addWidget',
+      widget: {
+        id,
+        type: 'chart',
+        datasetId: id,
+        config: { kind: 'line', x: 'day', y: ['n'], series: 'country' },
+      },
+    });
+    const apply = async (operations: unknown[]) =>
+      JSON.parse(
+        text(await agent.callTool({ name: 'apply_operations', arguments: { dashboardId, operations } })),
+      );
+    expect(
+      (
+        await apply([
+          {
+            op: 'addDataset',
+            dataset: {
+              id: 'a',
+              name: 'A',
+              source: { kind: 'inline', rows: rowsOf(['Germany', 'Poland', 'Slovakia']) },
+            },
+          },
+          {
+            op: 'addDataset',
+            dataset: {
+              id: 'b',
+              name: 'B',
+              source: { kind: 'inline', rows: rowsOf(['Poland', 'Slovakia']) },
+            },
+          },
+          chart('a'),
+          chart('b'),
+        ])
+      ).error,
+    ).toBeUndefined();
+    const snapshot = async (client: typeof agent, widgetId?: string) =>
+      text(await client.callTool({ name: 'render_snapshot', arguments: { dashboardId, widgetId } }));
+
+    const first = await snapshot(agent);
+    expect(first).toContain('Colours differ between widgets: "Poland", "Slovakia"');
+    expect(await snapshot(agent, 'a')).not.toContain('Colours differ');
+
+    // Someone who may only view the dashboard gets no advice to change it.
+    await agent.callTool({ name: 'set_visibility', arguments: { dashboardId, visibility: 'public' } });
+    const viewer = await ownClient('colour-note-viewer@example.com');
+    const seen = await snapshot(viewer);
+    expect(seen).toContain('Rendered 2 widget(s).');
+    expect(seen).not.toContain('Colours differ');
+
+    const operation = JSON.parse(/Fix with apply_operations: (.+)$/m.exec(first)![1]!);
+    expect((await apply([operation])).error).toBeUndefined();
+    expect(await snapshot(agent)).not.toContain('Colours differ');
+  });
+
   it('raises refreshSec below the connector minimum and says so', async () => {
     const agent = await ownClient('too-fast@example.com');
     const id = JSON.parse(

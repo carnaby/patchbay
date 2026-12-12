@@ -368,7 +368,7 @@ the palette and status colours of the current theme, text is moved in OKLCH ligh
 4.5:1 against the card (`ensureContrast`), and table cells get a light tint under normal ink, which stays readable by
 construction. A test checks every token in both themes. `seriesColors` (`colors.ts`) decides every series and slice
 colour: the widget's map, then the dashboard's, then the automatic order over the palette slots left free; pies
-colour slices by label, not rank, so a slice keeps its colour when values cross. Table cells (`cells.ts`: labels,
+colour slices by label, not rank, so a slice keeps its colour when values cross. `colourMismatches` and `assignEntityColors` (`entity-colors.ts`) find entities that widgets draw in different colours and build the full dashboard map that gives them one; `render_snapshot` of a whole dashboard names the mismatches and the operation to those who may edit it. Table cells (`cells.ts`: labels,
 per-column formats, bands, row rules in the expression language), KPI value bands and reference lines are computed
 in core as well, so the browser and the PNG renderer never disagree on a colour. _Rejected:_ colour by a hash of the
 key (needs unvalidated hues), conditional colour as a pipeline step (presentation would leak into data and could not
