@@ -302,12 +302,17 @@ export function useDatasetResult(dashboardId: string, dataset: Dataset | undefin
 
 /**
  * Current results of several datasets, for editor features that look across widgets. `pending` is true while a
- * listed dataset has neither data nor an error; a failed one is simply missing from `results`.
+ * listed dataset that can be fetched has neither data nor an error; a failed one is simply missing from `results`.
+ * `unsaved` is true when a listed dataset has an edit the server does not have yet: its query waits for the save,
+ * so `pending` does not count it.
+ *
+ * Unlike a widget (`choice.ready` in `useDatasetState`), this does not wait for a filter's data-driven choices. The
+ * consequence is at most one extra request, under a key that is dropped after the filter is reset.
  */
 export function useDatasetResults(
   dashboardId: string,
   ids: readonly string[],
-): { results: Map<string, DatasetResult>; pending: boolean } {
+): { results: Map<string, DatasetResult>; pending: boolean; unsaved: boolean } {
   const doc = useEditor((s) => s.doc);
   const saved = useEditor((s) => s.saved);
   const raw = useParameters((s) => s.raw);
@@ -328,7 +333,14 @@ export function useDatasetResults(
     const data = queries[i]?.data;
     if (data) found.set(id, data);
   });
-  return { results: found, pending: queries.some((q) => q.data === undefined && !q.isError) };
+  const unsaved = ids.some((id) => !datasetInSync(saved, doc, id));
+  return {
+    results: found,
+    pending: ids.some(
+      (id, i) => datasetInSync(saved, doc, id) && queries[i]?.data === undefined && !queries[i]?.isError,
+    ),
+    unsaved,
+  };
 }
 
 /** Column names of other datasets' current results, for the join and union step editors. */

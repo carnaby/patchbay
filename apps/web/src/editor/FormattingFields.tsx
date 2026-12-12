@@ -815,15 +815,21 @@ export function TableRulesFields({
   );
 }
 
-/** Dashboard-wide entity colours: one map every chart uses after its own. */
-export function EntityColorsCard({ dashboardId }: { dashboardId: string }) {
-  const canEdit = useEditor((s) => s.access?.canEdit ?? false);
-  const colors = useEditor((s) => s.doc?.colors);
-  const apply = useEditor((s) => s.apply);
+/**
+ * The "Assign colours" button and its notes. A component of its own so that people who may only view the dashboard,
+ * who can open the panel but never see the card, do not make the browser fetch data for it.
+ */
+function AssignColours({
+  dashboardId,
+  save,
+}: {
+  dashboardId: string;
+  save: (next: ColorMap, label: string) => boolean;
+}) {
   const parameters = useEditor((s) => s.doc?.parameters);
   const raw = useParameters((s) => s.raw);
-  // Only chart and map widgets draw entities. The drawer unmounts its content when closed, so the card queries
-  // only while it is open. A joined string keeps the selector's result comparable between renders.
+  // Only chart and map widgets draw entities. The drawer unmounts its content when closed, so this queries only
+  // while the panel is open. A joined string keeps the selector's result comparable between renders.
   const datasetKey = useEditor((s) => {
     const ids = new Set<string>();
     for (const w of s.doc?.widgets ?? []) {
@@ -832,13 +838,58 @@ export function EntityColorsCard({ dashboardId }: { dashboardId: string }) {
     return [...ids].join('\n');
   });
   const datasetIds = useMemo(() => (datasetKey ? datasetKey.split('\n') : []), [datasetKey]);
-  const { results, pending } = useDatasetResults(dashboardId, datasetIds);
+  const { results, pending, unsaved } = useDatasetResults(dashboardId, datasetIds);
+  // A filter's current value counts even at its default: a default other than "All" hides entities too. Empty for a
+  // dashboard whose only filters are empty text filters.
+  const shownNow = summaryOf(parameters, raw);
+  const assign = () => {
+    // The document as it is now, the one `save` writes to.
+    const doc = useEditor.getState().doc;
+    if (!doc) return;
+    const r = assignEntityColors(doc, results);
+    if (r.added.length > 0) {
+      const things = r.added.length === 1 ? '1 thing' : `${r.added.length} things`;
+      // A refused change has already toasted its error; a success message would contradict it.
+      if (!save(r.colors, `Assigned colours to ${things}`)) return;
+    }
+    toast(assignMessage(r));
+  };
+  return (
+    <div className="space-y-1.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          size="sm"
+          loading={pending && !unsaved}
+          disabled={datasetIds.length === 0 || unsaved}
+          onClick={assign}
+        >
+          Assign colours
+        </Button>
+        <span className="text-xs text-muted">
+          {unsaved ? 'Save your data changes first.' : 'Finds what several widgets share.'}
+        </span>
+      </div>
+      {parameters?.length ? (
+        <p className="text-xs text-muted">
+          Looks at the data shown now{shownNow ? ` (${shownNow})` : ''}. Entities a filter hides are not seen.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/** Dashboard-wide entity colours: one map every chart uses after its own. */
+export function EntityColorsCard({ dashboardId }: { dashboardId: string }) {
+  const canEdit = useEditor((s) => s.access?.canEdit ?? false);
+  const colors = useEditor((s) => s.doc?.colors);
+  const apply = useEditor((s) => s.apply);
   const [draft, setDraft] = useState('');
   if (!canEdit) return null;
   const map = colors ?? {};
-  const save = (next: ColorMap, label: string) => {
+  const save = (next: ColorMap, label: string): boolean => {
     const err = apply([{ op: 'setMeta', colors: Object.keys(next).length ? next : null }], label);
     if (err) toast(err, 'bad');
+    return !err;
   };
   const add = () => {
     const key = draft.trim();
@@ -851,38 +902,13 @@ export function EntityColorsCard({ dashboardId }: { dashboardId: string }) {
     save({ ...map, [key]: color }, `Set the colour of "${key}"`);
     setDraft('');
   };
-  // Empty while every filter is at its default, so the note must not show empty brackets.
-  const changed = summaryOf(parameters, raw, true);
-  const assign = () => {
-    // The document as it is now, the one `save` writes to.
-    const doc = useEditor.getState().doc;
-    if (!doc) return;
-    const r = assignEntityColors(doc, results);
-    if (r.added.length > 0) {
-      const things = r.added.length === 1 ? '1 thing' : `${r.added.length} things`;
-      save(r.colors, `Assigned colours to ${things}`);
-    }
-    toast(assignMessage(r));
-  };
   return (
     <Card className="space-y-3 p-4">
       <div className="text-[13px] font-medium text-ink-2">Colours of things</div>
       <p className="text-xs text-muted">
         Give a city, product or other series the same colour in every chart. A chart's own colours win.
       </p>
-      <div className="space-y-1.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" loading={pending} disabled={datasetIds.length === 0} onClick={assign}>
-            Assign colours
-          </Button>
-          <span className="text-xs text-muted">Finds what several widgets share.</span>
-        </div>
-        {parameters?.length ? (
-          <p className="text-xs text-muted">
-            Looks at the data shown now{changed ? ` (${changed})` : ''}. Entities a filter hides are not seen.
-          </p>
-        ) : null}
-      </div>
+      <AssignColours dashboardId={dashboardId} save={save} />
       {Object.entries(map).map(([key, color]) => (
         <div key={key} className="flex flex-wrap items-start justify-between gap-2">
           <span className="min-w-0 truncate pt-1.5 text-[13px] text-ink-2" title={key}>
