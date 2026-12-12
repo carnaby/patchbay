@@ -300,13 +300,19 @@ export function useDatasetResult(dashboardId: string, dataset: Dataset | undefin
   return useDatasetState(dashboardId, dataset, live).query;
 }
 
-/** Column names of other datasets' current results, for the join and union step editors. */
-export function useDatasetColumns(dashboardId: string, ids: readonly string[]): (id: string) => string[] {
+/**
+ * Current results of several datasets, for editor features that look across widgets. `pending` is true while a
+ * listed dataset has neither data nor an error; a failed one is simply missing from `results`.
+ */
+export function useDatasetResults(
+  dashboardId: string,
+  ids: readonly string[],
+): { results: Map<string, DatasetResult>; pending: boolean } {
   const doc = useEditor((s) => s.doc);
   const saved = useEditor((s) => s.saved);
   const raw = useParameters((s) => s.raw);
   const ready = useParameters((s) => s.dashboardId === dashboardId);
-  const results = useQueries({
+  const queries = useQueries({
     queries: ids.map((id) => {
       const view = doc ? viewKey(doc, id, raw) : '';
       return {
@@ -317,5 +323,16 @@ export function useDatasetColumns(dashboardId: string, ids: readonly string[]): 
       };
     }),
   });
-  return (id) => results[ids.indexOf(id)]?.data?.table.columns.map((c) => c.name) ?? [];
+  const found = new Map<string, DatasetResult>();
+  ids.forEach((id, i) => {
+    const data = queries[i]?.data;
+    if (data) found.set(id, data);
+  });
+  return { results: found, pending: queries.some((q) => q.data === undefined && !q.isError) };
+}
+
+/** Column names of other datasets' current results, for the join and union step editors. */
+export function useDatasetColumns(dashboardId: string, ids: readonly string[]): (id: string) => string[] {
+  const { results } = useDatasetResults(dashboardId, ids);
+  return (id) => results.get(id)?.table.columns.map((c) => c.name) ?? [];
 }
