@@ -1,4 +1,4 @@
-import { assignEntityColors, colourMismatches, type DashboardDoc, type DatasetResult } from '@patchbay/core';
+import { type DashboardDoc, type DatasetResult, reviewEntityColors } from '@patchbay/core';
 
 const SHOWN = 5;
 
@@ -14,22 +14,21 @@ function names(list: string[]): string {
  * colours, and the setMeta operation that fixes them. Null when nothing differs.
  */
 export function colourNote(doc: DashboardDoc, results: ReadonlyMap<string, DatasetResult>): string | null {
-  const mismatches = colourMismatches(doc, results);
+  const { mismatches, assignment } = reviewEntityColors(doc, results);
   if (mismatches.length === 0) return null;
-  const { colors, added } = assignEntityColors(doc, results);
+  const { colors, added } = assignment;
   const fixed = new Set(added);
   const fixable = mismatches.filter((n) => fixed.has(n));
   const open = mismatches.filter((n) => !fixed.has(n));
+  const header = `Colours differ between widgets: ${names(mismatches)}.`;
   const lines: string[] = [];
+  // The header names every entity once; the fix sentence goes first when there is one.
   if (fixable.length) {
-    lines.push(
-      `Colours differ between widgets: ${names(fixable)}. Fix with apply_operations: ${JSON.stringify({ op: 'setMeta', colors })}`,
-    );
+    lines.push(`${header} Fix with apply_operations: ${JSON.stringify({ op: 'setMeta', colors })}`);
   }
   if (open.length) {
-    lines.push(
-      `Colours differ between widgets: ${names(open)}. Choose ${open.length === 1 ? 'a colour' : 'colours'} for ${names(open)} with setMeta colors (it replaces the whole map, so keep the existing entries).`,
-    );
+    const choose = `Choose ${open.length === 1 ? 'a colour' : 'colours'} for ${names(open)} with setMeta colors (it replaces the whole map, so keep the existing entries).`;
+    lines.push(fixable.length ? choose : `${header} ${choose}`);
   }
   return lines.join('\n');
 }

@@ -784,10 +784,10 @@ describe('MCP tools', () => {
   const extraClients: Client[] = [];
 
   /** An MCP client for a user of its own, so a test's write budget (rate limit) and clock tricks stay its own. */
-  async function connectAgent(email: string) {
+  async function connectAgent(email: string, scopes = ['dashboards:read', 'dashboards:write']) {
     const cookie = await login(email);
     const pat = await call('/api/tokens', {
-      body: { name: 'test', scopes: ['dashboards:read', 'dashboards:write'] },
+      body: { name: 'test', scopes },
       cookie,
     });
     expect(pat.json.token).toMatch(/^pb_pat_/);
@@ -829,8 +829,8 @@ describe('MCP tools', () => {
     for (const c of extraClients) await c.close();
   });
 
-  const ownClient = async (email: string) => {
-    const c = await connectAgent(email);
+  const ownClient = async (email: string, scopes?: string[]) => {
+    const c = await connectAgent(email, scopes);
     extraClients.push(c);
     return c;
   };
@@ -2077,6 +2077,12 @@ describe('MCP tools', () => {
     const seen = await snapshot(viewer);
     expect(seen).toContain('Rendered 2 widget(s).');
     expect(seen).not.toContain('Colours differ');
+
+    // Nor does the owner's own token that may only read: it could not apply the operation.
+    const reader = await ownClient('colour-note-agent@example.com', ['dashboards:read']);
+    const read = await snapshot(reader);
+    expect(read).toContain('Rendered 2 widget(s).');
+    expect(read).not.toContain('Colours differ');
 
     const operation = JSON.parse(/Fix with apply_operations: (.+)$/m.exec(first)![1]!);
     expect((await apply([operation])).error).toBeUndefined();

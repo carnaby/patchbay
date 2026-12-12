@@ -835,8 +835,10 @@ export function createMcp(deps: Deps) {
             .map((r) => `${r.datasetId}: ${r.warning}`);
           const echo = viewEcho(args.dashboardId, doc, values);
           const unknown = unknownNote(doc, args.parameters);
-          // Advice to change the dashboard goes only to someone who may; a single widget says nothing about the others.
-          const colours = !args.widgetId && dashboards.canEdit(meta, p) ? colourNote(doc, results) : null;
+          // Advice to change the dashboard goes only to someone who may, with a token that may write; a single widget says
+          // nothing about the others.
+          const colours =
+            !args.widgetId && dashboards.canEdit(meta, p) && !p.readOnly ? colourNote(doc, results) : null;
           const view = doc.parameters?.length
             ? [
                 `Filters: ${parameterSummary(doc.parameters, values)}`,

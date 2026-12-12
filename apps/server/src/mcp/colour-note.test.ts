@@ -89,7 +89,7 @@ describe('colourNote', () => {
       [{ Slovakia: 'accent-6' }, { Slovakia: 'accent-7' }],
     );
     expect(colourNote(doc, results)).toBe(
-      'Colours differ between widgets: "Poland". Fix with apply_operations: {"op":"setMeta","colors":{"Poland":"accent-1"}}\nColours differ between widgets: "Slovakia". Choose a colour for "Slovakia" with setMeta colors (it replaces the whole map, so keep the existing entries).',
+      'Colours differ between widgets: "Poland", "Slovakia". Fix with apply_operations: {"op":"setMeta","colors":{"Poland":"accent-1"}}\nChoose a colour for "Slovakia" with setMeta colors (it replaces the whole map, so keep the existing entries).',
     );
   });
 
