@@ -49,6 +49,7 @@ import { HttpError, toHttpError } from '../util/errors.ts';
 import { BusyError } from '../util/gate.ts';
 import { isBusyHostRefusal } from '../util/outbound.ts';
 import { APP_VERSION } from '../util/version.ts';
+import { colourNote } from './colour-note.ts';
 import { advertise } from './input-schema.ts';
 import { referenceText, SERVER_INSTRUCTIONS } from './reference.ts';
 
@@ -834,6 +835,10 @@ export function createMcp(deps: Deps) {
             .map((r) => `${r.datasetId}: ${r.warning}`);
           const echo = viewEcho(args.dashboardId, doc, values);
           const unknown = unknownNote(doc, args.parameters);
+          // Advice to change the dashboard goes only to someone who may, with a token that may write; a single widget says
+          // nothing about the others.
+          const colours =
+            !args.widgetId && dashboards.canEdit(meta, p) && !p.readOnly ? colourNote(doc, results) : null;
           const view = doc.parameters?.length
             ? [
                 `Filters: ${parameterSummary(doc.parameters, values)}`,
@@ -860,6 +865,7 @@ export function createMcp(deps: Deps) {
                   drawn,
                   ...view,
                   ...(unknown ? [unknown] : []),
+                  ...(colours ? [colours] : []),
                 ].join('\n'),
               },
             ],

@@ -1,5 +1,15 @@
-import { describe, expect, it } from 'vitest';
-import { buildChartOption, CHART_KINDS, ChartConfigSchema, inferTable, THEMES } from './index.ts';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  buildChartOption,
+  CHART_KINDS,
+  ChartConfigSchema,
+  distinctKeys,
+  foldKeys,
+  inferTable,
+  MAX_SERIES,
+  OTHER,
+  THEMES,
+} from './index.ts';
 
 type Axis = { type: string; min?: number; max?: number };
 
@@ -369,5 +379,142 @@ describe('stacked long-format series on a time axis', () => {
       series: { showSymbol: boolean }[];
     };
     expect(option.series.map((s) => s.showSymbol)).toEqual([true, true]);
+  });
+});
+
+describe('foldKeys', () => {
+  /** What it did before it stopped sorting every value: the reference the fast version has to equal. */
+  function fullSort(values: (string | number | null)[], named: (key: string) => boolean) {
+    const order = (a: string, b: string) => a.localeCompare(b, 'en', { numeric: true });
+    const seen: string[] = [];
+    const set = new Set<string>();
+    for (const v of values) {
+      const k = v === null ? '(empty)' : String(v);
+      if (!set.has(k)) {
+        set.add(k);
+        seen.push(k);
+      }
+    }
+    seen.sort(order);
+    if (seen.length <= MAX_SERIES) return { keys: seen, folded: false };
+    const kept = [...seen.filter(named), ...seen.filter((k) => !named(k))].slice(0, MAX_SERIES - 1);
+    return { keys: [...kept.sort(order), OTHER], folded: true };
+  }
+
+  it('equals the full sort, ties under numeric collation and named keys included', () => {
+    // Small seeded generator: the same inputs on every run.
+    let seed = 12_345;
+    const random = (n: number) => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return seed % n;
+    };
+    // "1", "01" and "001" compare equal; so do the numbers 7 and "07".
+    const pool = [
+      '1',
+      '01',
+      '001',
+      '2',
+      '02',
+      '10',
+      '010',
+      'a',
+      'A',
+      'a1',
+      'a01',
+      'b',
+      'B',
+      '(empty)',
+      'Other',
+    ];
+    for (let round = 0; round < 300; round++) {
+      const size = 1 + random(40);
+      const values = Array.from({ length: size }, (): string | number | null => {
+        const pick = random(10);
+        if (pick === 0) return null;
+        if (pick === 1) return random(12);
+        if (pick < 4) return `s${random(30)}`;
+        return pool[random(pool.length)]!;
+      });
+      const namedSet = new Set(Array.from({ length: random(12) }, () => String(pool[random(pool.length)])));
+      for (let n = 0; n < 6; n++) namedSet.add(`s${random(30)}`);
+      const named = (k: string) => namedSet.has(k);
+      expect(foldKeys(distinctKeys(values), named), `round ${round}`).toEqual(fullSort(values, named));
+      expect(
+        foldKeys(distinctKeys(values), () => false),
+        `round ${round} unnamed`,
+      ).toEqual(fullSort(values, () => false));
+    }
+  });
+
+  it('equals the full sort on ascending, descending and shuffled inputs of every small length', () => {
+    let seed = 777;
+    const random = (n: number) => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return seed % n;
+    };
+    // Lengths 1 to 70 cover 8, 9, 10 and every multiple of any step the scattered visit may use; 128, 1,000 and
+    // 1,024 add the powers of two and a round number. Values repeat names like "1" and "01" that compare equal.
+    const lengths = [...Array.from({ length: 70 }, (_, i) => i + 1), 128, 1_000, 1_024];
+    for (const n of lengths) {
+      const ascending = Array.from(
+        { length: n },
+        (_, i) => `v${String(Math.floor(i / 2)).padStart(i % 3 ? 1 : 3, '0')}`,
+      );
+      const descending = [...ascending].reverse();
+      const shuffled = [...ascending];
+      for (let i = shuffled.length - 1; i > 0; i--) {
+        const j = random(i + 1);
+        [shuffled[i], shuffled[j]] = [shuffled[j]!, shuffled[i]!];
+      }
+      for (const [label, values] of [
+        ['ascending', ascending],
+        ['descending', descending],
+        ['shuffled', shuffled],
+      ] as const) {
+        const named = (k: string) => k.endsWith('7');
+        expect(
+          foldKeys(distinctKeys(values), () => false),
+          `${label} ${n}`,
+        ).toEqual(fullSort(values, () => false));
+        expect(foldKeys(distinctKeys(values), named), `${label} ${n} named`).toEqual(fullSort(values, named));
+      }
+    }
+  });
+
+  it('compares each value about once, whatever order the rows come in', () => {
+    // Newest first is a common order; inserting nearly every value into the list of seven cost about 8 comparisons each.
+    const values = Array.from({ length: 10_000 }, (_, i) => `name-${String(10_000 - i).padStart(5, '0')}`);
+    let calls = 0;
+    const original = Object.getOwnPropertyDescriptor(Intl.Collator.prototype, 'compare')!.get!;
+    const spy = vi.spyOn(Intl.Collator.prototype, 'compare', 'get').mockImplementation(function (
+      this: Intl.Collator,
+    ) {
+      const compare = original.call(this);
+      return (a: string, b: string) => {
+        calls++;
+        return compare(a, b);
+      };
+    });
+    try {
+      expect(foldKeys(distinctKeys(values), () => false).keys).toEqual([
+        ...Array.from({ length: 7 }, (_, i) => `name-0000${i + 1}`),
+        OTHER,
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(calls).toBeLessThan(15_000);
+  });
+
+  it('does not sort every value with localeCompare', () => {
+    const values = Array.from({ length: 5_000 }, (_, i) => `name-${(i * 7919) % 100_003}`);
+    const spy = vi.spyOn(String.prototype, 'localeCompare');
+    try {
+      const { keys } = foldKeys(distinctKeys(values), () => false);
+      expect(spy).not.toHaveBeenCalled();
+      expect(keys).toHaveLength(MAX_SERIES);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

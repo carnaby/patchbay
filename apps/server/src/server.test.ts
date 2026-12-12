@@ -784,10 +784,10 @@ describe('MCP tools', () => {
   const extraClients: Client[] = [];
 
   /** An MCP client for a user of its own, so a test's write budget (rate limit) and clock tricks stay its own. */
-  async function connectAgent(email: string) {
+  async function connectAgent(email: string, scopes = ['dashboards:read', 'dashboards:write']) {
     const cookie = await login(email);
     const pat = await call('/api/tokens', {
-      body: { name: 'test', scopes: ['dashboards:read', 'dashboards:write'] },
+      body: { name: 'test', scopes },
       cookie,
     });
     expect(pat.json.token).toMatch(/^pb_pat_/);
@@ -829,8 +829,8 @@ describe('MCP tools', () => {
     for (const c of extraClients) await c.close();
   });
 
-  const ownClient = async (email: string) => {
-    const c = await connectAgent(email);
+  const ownClient = async (email: string, scopes?: string[]) => {
+    const c = await connectAgent(email, scopes);
     extraClients.push(c);
     return c;
   };
@@ -2018,6 +2018,75 @@ describe('MCP tools', () => {
     ]);
     const snap = await agent.callTool({ name: 'render_snapshot', arguments: { dashboardId: id } });
     expect(snap.isError).toBeFalsy();
+  });
+
+  it('names entities whose colours differ, until the suggested operation is applied', async () => {
+    const agent = await ownClient('colour-note-agent@example.com');
+    const { dashboardId } = JSON.parse(
+      text(await agent.callTool({ name: 'create_dashboard', arguments: { title: 'C' } })),
+    );
+    const rowsOf = (countries: string[]) =>
+      ['mon', 'tue'].flatMap((day) => countries.map((country, n) => ({ day, country, n: n + 1 })));
+    const chart = (id: string) => ({
+      op: 'addWidget',
+      widget: {
+        id,
+        type: 'chart',
+        datasetId: id,
+        config: { kind: 'line', x: 'day', y: ['n'], series: 'country' },
+      },
+    });
+    const apply = async (operations: unknown[]) =>
+      JSON.parse(
+        text(await agent.callTool({ name: 'apply_operations', arguments: { dashboardId, operations } })),
+      );
+    expect(
+      (
+        await apply([
+          {
+            op: 'addDataset',
+            dataset: {
+              id: 'a',
+              name: 'A',
+              source: { kind: 'inline', rows: rowsOf(['Germany', 'Poland', 'Slovakia']) },
+            },
+          },
+          {
+            op: 'addDataset',
+            dataset: {
+              id: 'b',
+              name: 'B',
+              source: { kind: 'inline', rows: rowsOf(['Poland', 'Slovakia']) },
+            },
+          },
+          chart('a'),
+          chart('b'),
+        ])
+      ).error,
+    ).toBeUndefined();
+    const snapshot = async (client: typeof agent, widgetId?: string) =>
+      text(await client.callTool({ name: 'render_snapshot', arguments: { dashboardId, widgetId } }));
+
+    const first = await snapshot(agent);
+    expect(first).toContain('Colours differ between widgets: "Poland", "Slovakia"');
+    expect(await snapshot(agent, 'a')).not.toContain('Colours differ');
+
+    // Someone who may only view the dashboard gets no advice to change it.
+    await agent.callTool({ name: 'set_visibility', arguments: { dashboardId, visibility: 'public' } });
+    const viewer = await ownClient('colour-note-viewer@example.com');
+    const seen = await snapshot(viewer);
+    expect(seen).toContain('Rendered 2 widget(s).');
+    expect(seen).not.toContain('Colours differ');
+
+    // Nor does the owner's own token that may only read: it could not apply the operation.
+    const reader = await ownClient('colour-note-agent@example.com', ['dashboards:read']);
+    const read = await snapshot(reader);
+    expect(read).toContain('Rendered 2 widget(s).');
+    expect(read).not.toContain('Colours differ');
+
+    const operation = JSON.parse(/Fix with apply_operations: (.+)$/m.exec(first)![1]!);
+    expect((await apply([operation])).error).toBeUndefined();
+    expect(await snapshot(agent)).not.toContain('Colours differ');
   });
 
   it('raises refreshSec below the connector minimum and says so', async () => {
