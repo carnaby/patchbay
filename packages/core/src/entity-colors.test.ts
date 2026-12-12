@@ -340,8 +340,68 @@ describe('assignEntityColors and colourMismatches', () => {
     const { doc, results } = lines([odd, odd]);
     const r = assignEntityColors(doc, results);
     expect(r.added).toEqual(['Poland']);
+    expect(r.shared).toBe(1);
     expect(Object.getPrototypeOf(r.colors)).toBe(Object.prototype);
     expect(() => applyOps(doc, [{ op: 'setMeta', colors: r.colors }])).not.toThrow();
+    // Shifted by an extra entity, every name changes colour; only the ones the map can hold are reported.
+    const long = 'x'.repeat(201);
+    const shifted = lines([
+      ['Poland', long, '__proto__'],
+      ['A', 'Poland', long, '__proto__'],
+    ]);
+    expect(colourMismatches(shifted.doc, shifted.results)).toEqual(['Poland']);
+  });
+
+  it('never gives two entities of one widget the same colour', () => {
+    const named = lines([['Germany', 'Poland'], ['Poland']], undefined, [{ Germany: 'accent-1' }, undefined]);
+    expect(assignEntityColors(named.doc, named.results).colors).toEqual({ Poland: 'accent-2' });
+    const clash = lines(
+      [
+        ['Poland', 'Slovakia'],
+        ['Poland', 'Slovakia'],
+      ],
+      undefined,
+      [{ Slovakia: 'accent-1' }, { Slovakia: 'accent-2' }],
+    );
+    const r = assignEntityColors(clash.doc, clash.results);
+    expect(r.conflicts).toEqual(['Slovakia']);
+    expect(r.colors).toEqual({ Poland: 'accent-3' });
+  });
+
+  it('leaves a colour that belongs to another entity to the author', () => {
+    const inDoc = lines([['Poland'], ['Poland']], { Germany: 'accent-1' }, [
+      { Poland: 'accent-1' },
+      undefined,
+    ]);
+    expect(assignEntityColors(inDoc.doc, inDoc.results).conflicts).toEqual(['Poland']);
+    const both = lines(
+      [
+        ['Poland', 'Slovakia'],
+        ['Poland', 'Slovakia'],
+      ],
+      undefined,
+      [{ Poland: 'accent-6' }, { Slovakia: 'accent-6' }],
+    );
+    const r = assignEntityColors(both.doc, both.results);
+    expect(r.conflicts).toEqual(['Poland', 'Slovakia']);
+    expect(r.added).toEqual([]);
+  });
+
+  it('counts a dark-palette hex as taking its slot', () => {
+    // #3987e5 is slot 1 and #d95926 slot 2, in the dark theme only.
+    const { doc, results } = lines(
+      [
+        ['Poland', 'Slovakia', 'Y'],
+        ['Poland', 'Slovakia'],
+      ],
+      { X: '#3987e5' },
+      [{ Y: '#d95926' }, undefined],
+    );
+    expect(assignEntityColors(doc, results).colors).toEqual({
+      X: '#3987e5',
+      Poland: 'accent-3',
+      Slovakia: 'accent-4',
+    });
   });
 
   it('stays within the map size', () => {

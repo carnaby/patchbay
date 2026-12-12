@@ -7,7 +7,7 @@ import { type ColorMap, paletteSlot, seriesColors } from './colors.ts';
 import { mapEntities, mapRows } from './map-rows.ts';
 import { type DashboardDoc, MAX_COLOR_ENTRIES, type Widget } from './schema.ts';
 import type { DataTable } from './table.ts';
-import { type ChartTheme, THEMES } from './theme.ts';
+import { type ChartTheme, resolveColor, THEMES } from './theme.ts';
 import type { DatasetResult } from './types.ts';
 
 /**
@@ -67,7 +67,7 @@ export interface EntityColorAssignment {
   /** Entities two or more widgets draw, coloured before or not. */
   shared: number;
   added: string[];
-  /** Widgets' own colours disagree, so the author has to choose. */
+  /** Widgets' own colours clash: they disagree, or the colour belongs to another entity. The author has to choose. */
   conflicts: string[];
   /** Shared, but no palette slot or map entry was left. */
   left: string[];
@@ -82,6 +82,13 @@ interface EntityUse {
   named: string[];
 }
 
+/** The colour map holds only non-empty names of at most 200 characters, and `__proto__` would be dropped. */
+const fitsMap = (name: string) => name.length >= 1 && name.length <= 200 && name !== '__proto__';
+
+/** The same colour on screen in either theme, however it is written. */
+const sameColor = (a: string, b: string) =>
+  [THEMES.light, THEMES.dark].some((t) => resolveColor(a, t, 'mark') === resolveColor(b, t, 'mark'));
+
 /** Every entity the widgets with data draw. A widget without a result, or with nothing to draw, counts for nothing. */
 function entityUse(doc: DashboardDoc, results: ReadonlyMap<string, DatasetResult>): Map<string, EntityUse> {
   const uses = new Map<string, EntityUse>();
@@ -92,6 +99,7 @@ function entityUse(doc: DashboardDoc, results: ReadonlyMap<string, DatasetResult
     const own = widget.type === 'chart' || widget.type === 'map' ? widget.config.colors : undefined;
     const map = own && !Array.isArray(own) ? own : undefined;
     for (const [entity, color] of drawnColors(widget, result.table, doc.colors, THEMES.light)) {
+      if (!fitsMap(entity)) continue;
       const use = uses.get(entity) ?? { widgets: 0, drawn: new Set<string>(), named: [] };
       uses.set(entity, use);
       use.widgets++;
@@ -103,9 +111,6 @@ function entityUse(doc: DashboardDoc, results: ReadonlyMap<string, DatasetResult
 }
 
 const inMap = (colors: ColorMap | undefined, entity: string) => !!colors && Object.hasOwn(colors, entity);
-
-/** The colour map holds only non-empty names of at most 200 characters, and `__proto__` would be dropped. */
-const fitsMap = (name: string) => name.length >= 1 && name.length <= 200 && name !== '__proto__';
 
 /**
  * One colour for every entity that several widgets draw, added to what `doc.colors` already holds. Nothing existing
@@ -119,15 +124,23 @@ export function assignEntityColors(
   const colors: ColorMap = { ...doc.colors };
   const shared = [...uses.values()].filter((u) => u.widgets >= 2).length;
   const candidates = [...uses]
-    .filter(([name, u]) => u.widgets >= 2 && fitsMap(name) && !inMap(doc.colors, name))
+    .filter(([name, u]) => u.widgets >= 2 && !inMap(doc.colors, name))
     .sort(([a], [b]) => byName(a, b));
 
+  // Colours already named for an entity, by the dashboard or by a widget that draws it, whatever happens to it below.
+  const namings: [string, string][] = [
+    ...Object.entries(doc.colors ?? {}),
+    ...[...uses].flatMap(([name, u]) => u.named.map((c): [string, string] => [name, c])),
+  ];
   const conflicts: string[] = [];
   const fromWidgets: [string, string][] = [];
   const automatic: [string, EntityUse][] = [];
   for (const [name, use] of candidates) {
     if (use.named.length === 0) automatic.push([name, use]);
-    else if (use.named.every((c) => c.toLowerCase() === use.named[0]!.toLowerCase())) {
+    else if (
+      use.named.every((c) => c.toLowerCase() === use.named[0]!.toLowerCase()) &&
+      !namings.some(([other, c]) => other !== name && sameColor(c, use.named[0]!))
+    ) {
       fromWidgets.push([name, use.named[0]!]);
     } else conflicts.push(name);
   }
@@ -139,7 +152,7 @@ export function assignEntityColors(
   const take = (color: string) => {
     for (const theme of [THEMES.light, THEMES.dark]) taken.add(paletteSlot(color, theme));
   };
-  for (const color of Object.values(colors)) take(color);
+  for (const [, color] of namings) take(color);
 
   for (const [name, color] of fromWidgets) {
     if (room <= 0) {
@@ -147,7 +160,6 @@ export function assignEntityColors(
       continue;
     }
     colors[name] = color;
-    take(color);
     added.push(name);
     room--;
   }
