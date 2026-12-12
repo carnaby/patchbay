@@ -87,7 +87,9 @@ const fitsMap = (name: string) => name.length >= 1 && name.length <= 200 && name
 
 /** The same colour on screen in either theme, however it is written. */
 const sameColor = (a: string, b: string) =>
-  [THEMES.light, THEMES.dark].some((t) => resolveColor(a, t, 'mark') === resolveColor(b, t, 'mark'));
+  [THEMES.light, THEMES.dark].some(
+    (t) => resolveColor(a, t, 'mark').toLowerCase() === resolveColor(b, t, 'mark').toLowerCase(),
+  );
 
 /** Every entity the widgets with data draw. A widget without a result, or with nothing to draw, counts for nothing. */
 function entityUse(doc: DashboardDoc, results: ReadonlyMap<string, DatasetResult>): Map<string, EntityUse> {

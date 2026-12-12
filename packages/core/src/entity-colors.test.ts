@@ -387,6 +387,19 @@ describe('assignEntityColors and colourMismatches', () => {
     expect(r.added).toEqual([]);
   });
 
+  it('compares colours without regard to letter case of hex', () => {
+    // #eb6834 is accent-2 in the light theme.
+    const token = lines([['Poland'], ['Poland']], { Germany: 'accent-2' }, [
+      { Poland: '#EB6834' },
+      undefined,
+    ]);
+    expect(assignEntityColors(token.doc, token.results).conflicts).toEqual(['Poland']);
+    const hex = lines([['Poland'], ['Poland']], { Germany: '#abcdef' }, [{ Poland: '#ABCDEF' }, undefined]);
+    expect(assignEntityColors(hex.doc, hex.results).conflicts).toEqual(['Poland']);
+    const same = lines([['Poland'], ['Poland']], undefined, [{ Poland: '#EB6834' }, { Poland: '#eb6834' }]);
+    expect(colourMismatches(same.doc, same.results)).toEqual([]);
+  });
+
   it('counts a dark-palette hex as taking its slot', () => {
     // #3987e5 is slot 1 and #d95926 slot 2, in the dark theme only.
     const { doc, results } = lines(
