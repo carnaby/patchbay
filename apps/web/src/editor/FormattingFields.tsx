@@ -103,14 +103,14 @@ function useColorKeys(widget: ColouredWidget): string[] {
   const dashboardId = useEditor((s) => s.id)!;
   const dataset = useEditor((s) => s.doc?.datasets.find((d) => d.id === widget.datasetId));
   const rows = useDatasetResult(dashboardId, dataset, true).data?.table.rows ?? [];
-  if (widget.type === 'map') return widget.config.series ? distinctKeys(rows, widget.config.series) : [];
+  if (widget.type === 'map') return widget.config.series ? listedKeys(rows, widget.config.series) : [];
   const c = widget.config;
   const column = c.kind === 'pie' || c.kind === 'donut' ? c.x : c.series;
   if (!column) return c.y;
-  return distinctKeys(rows, column);
+  return listedKeys(rows, column);
 }
 
-function distinctKeys(rows: readonly Record<string, unknown>[], column: string): string[] {
+function listedKeys(rows: readonly Record<string, unknown>[], column: string): string[] {
   const keys = new Set<string>();
   for (const row of rows) {
     const v = row[column];

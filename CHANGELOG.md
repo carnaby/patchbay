@@ -11,9 +11,12 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
 - `render_snapshot` of a whole dashboard tells agents that may edit it when the same entity has different colours in
   different widgets, and gives the `setMeta` operation that fixes it.
 - An "Assign colours" button in the Share panel's "Colours of things" card gives every entity that several widgets
-  draw one lasting colour in the dashboard's colour map, in one undo step. Colours already set stay as they are. A KPI
-  sparkline turns neutral on a dashboard with entity colours when no entity is in focus, so the first click can change
-  it; a named entity is kept out of "Other" first, so a chart with more than eight series may now show it.
+  draw one lasting colour in the dashboard's colour map, in one undo step. Colours already set stay as they are, and
+  so do colours a widget names for them, in its map or its colour list. It stays within the eight palette colours: when
+  several widgets name different colours for an entity, or one colour for two entities, the choice is left to the author,
+  and what does not fit stays automatic. A KPI sparkline turns neutral on a dashboard with entity colours when no
+  entity is in focus, so the first click can change it. A named entity is kept out of "Other" first, so in a chart with
+  more than eight series a shared entity may now appear and another one move into "Other".
 
 ## [0.4.1] - 2026-12-07
 

@@ -307,7 +307,8 @@ export function useDatasetResult(dashboardId: string, dataset: Dataset | undefin
  * so `pending` does not count it.
  *
  * Unlike a widget (`choice.ready` in `useDatasetState`), this does not wait for a filter's data-driven choices. The
- * consequence is at most one extra request, under a key that is dropped after the filter is reset.
+ * consequence is one extra request for each listed dataset that uses the filter, under a key that is dropped after the
+ * filter is reset.
  */
 export function useDatasetResults(
   dashboardId: string,

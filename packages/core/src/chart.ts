@@ -113,17 +113,9 @@ function smallest(keys: readonly string[], count: number): string[] {
 }
 
 /**
- * Distinct values sorted by name, folding the tail into "Other". Keys with a colour of their own are kept out of
- * "Other" first: someone named that entity, so it should stay visible.
+ * Distinct keys (`distinctKeys`) sorted by name, folding the tail into "Other". Keys with a colour of their
+ * own are kept out of "Other" first: someone named that entity, so it should stay visible.
  */
-export function seriesKeys(
-  values: Scalar[],
-  named: (key: string) => boolean,
-): { keys: string[]; folded: boolean } {
-  return foldKeys(distinctKeys(values), named);
-}
-
-/** `seriesKeys` for values already reduced to their distinct keys (not changed). */
 export function foldKeys(
   seen: readonly string[],
   named: (key: string) => boolean,

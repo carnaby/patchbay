@@ -3,10 +3,11 @@ import {
   buildChartOption,
   CHART_KINDS,
   ChartConfigSchema,
+  distinctKeys,
+  foldKeys,
   inferTable,
   MAX_SERIES,
   OTHER,
-  seriesKeys,
   THEMES,
 } from './index.ts';
 
@@ -381,7 +382,7 @@ describe('stacked long-format series on a time axis', () => {
   });
 });
 
-describe('seriesKeys', () => {
+describe('foldKeys', () => {
   /** What it did before it stopped sorting every value: the reference the fast version has to equal. */
   function fullSort(values: (string | number | null)[], named: (key: string) => boolean) {
     const order = (a: string, b: string) => a.localeCompare(b, 'en', { numeric: true });
@@ -437,9 +438,9 @@ describe('seriesKeys', () => {
       const namedSet = new Set(Array.from({ length: random(12) }, () => String(pool[random(pool.length)])));
       for (let n = 0; n < 6; n++) namedSet.add(`s${random(30)}`);
       const named = (k: string) => namedSet.has(k);
-      expect(seriesKeys(values, named), `round ${round}`).toEqual(fullSort(values, named));
+      expect(foldKeys(distinctKeys(values), named), `round ${round}`).toEqual(fullSort(values, named));
       expect(
-        seriesKeys(values, () => false),
+        foldKeys(distinctKeys(values), () => false),
         `round ${round} unnamed`,
       ).toEqual(fullSort(values, () => false));
     }
@@ -472,10 +473,10 @@ describe('seriesKeys', () => {
       ] as const) {
         const named = (k: string) => k.endsWith('7');
         expect(
-          seriesKeys(values, () => false),
+          foldKeys(distinctKeys(values), () => false),
           `${label} ${n}`,
         ).toEqual(fullSort(values, () => false));
-        expect(seriesKeys(values, named), `${label} ${n} named`).toEqual(fullSort(values, named));
+        expect(foldKeys(distinctKeys(values), named), `${label} ${n} named`).toEqual(fullSort(values, named));
       }
     }
   });
@@ -495,7 +496,7 @@ describe('seriesKeys', () => {
       };
     });
     try {
-      expect(seriesKeys(values, () => false).keys).toEqual([
+      expect(foldKeys(distinctKeys(values), () => false).keys).toEqual([
         ...Array.from({ length: 7 }, (_, i) => `name-0000${i + 1}`),
         OTHER,
       ]);
@@ -509,7 +510,7 @@ describe('seriesKeys', () => {
     const values = Array.from({ length: 5_000 }, (_, i) => `name-${(i * 7919) % 100_003}`);
     const spy = vi.spyOn(String.prototype, 'localeCompare');
     try {
-      const { keys } = seriesKeys(values, () => false);
+      const { keys } = foldKeys(distinctKeys(values), () => false);
       expect(spy).not.toHaveBeenCalled();
       expect(keys).toHaveLength(MAX_SERIES);
     } finally {
