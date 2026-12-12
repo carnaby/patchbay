@@ -83,23 +83,32 @@ export function distinctKeys(values: Iterable<Scalar>): string[] {
 /** Computes what widgets on the same table and columns share, once per `key`. */
 export type Shared = (key: string, compute: () => string[]) => string[];
 
+const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+
 /**
  * The `count` first of `keys` by name, ties in the order given, found in one pass: sorting all of them is what
  * made thousands of series values slow. Equal to `[...keys].sort(byName).slice(0, count)`.
+ *
+ * The keys are visited in a scattered order, not as given: rows often come newest first, so the names descend, every
+ * one beats the worst of the list and is inserted at the cost of about 8 comparisons. Scattered, almost all are
+ * rejected by one comparison whatever the order. A tie is broken by the position in `keys`, so the result is the same.
  */
 function smallest(keys: readonly string[], count: number): string[] {
   if (count <= 0) return [];
   const best: { key: string; at: number }[] = [];
   const before = (a: { key: string; at: number }, b: { key: string; at: number }) =>
     byName(a.key, b.key) || a.at - b.at;
-  keys.forEach((key, at) => {
-    const item = { key, at };
-    if (best.length === count && before(best[count - 1]!, item) <= 0) return;
+  // A step coprime to the length visits every position once; a fixed one keeps the result reproducible.
+  let step = Math.floor(keys.length * 0.618) + 1;
+  while (gcd(step, keys.length) !== 1) step++;
+  for (let n = 0, at = 0; n < keys.length; n++, at = (at + step) % keys.length) {
+    const item = { key: keys[at]!, at };
+    if (best.length === count && before(best[count - 1]!, item) <= 0) continue;
     let i = best.length;
     while (i > 0 && before(item, best[i - 1]!) < 0) i--;
     best.splice(i, 0, item);
     if (best.length > count) best.pop();
-  });
+  }
   return best.map((b) => b.key);
 }
 

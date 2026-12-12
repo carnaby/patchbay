@@ -445,6 +445,66 @@ describe('seriesKeys', () => {
     }
   });
 
+  it('equals the full sort on ascending, descending and shuffled inputs of every small length', () => {
+    let seed = 777;
+    const random = (n: number) => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return seed % n;
+    };
+    // Lengths 1 to 70 cover 8, 9, 10 and every multiple of any step the scattered visit may use; 128, 1,000 and
+    // 1,024 add the powers of two and a round number. Values repeat names like "1" and "01" that compare equal.
+    const lengths = [...Array.from({ length: 70 }, (_, i) => i + 1), 128, 1_000, 1_024];
+    for (const n of lengths) {
+      const ascending = Array.from(
+        { length: n },
+        (_, i) => `v${String(Math.floor(i / 2)).padStart(i % 3 ? 1 : 3, '0')}`,
+      );
+      const descending = [...ascending].reverse();
+      const shuffled = [...ascending];
+      for (let i = shuffled.length - 1; i > 0; i--) {
+        const j = random(i + 1);
+        [shuffled[i], shuffled[j]] = [shuffled[j]!, shuffled[i]!];
+      }
+      for (const [label, values] of [
+        ['ascending', ascending],
+        ['descending', descending],
+        ['shuffled', shuffled],
+      ] as const) {
+        const named = (k: string) => k.endsWith('7');
+        expect(
+          seriesKeys(values, () => false),
+          `${label} ${n}`,
+        ).toEqual(fullSort(values, () => false));
+        expect(seriesKeys(values, named), `${label} ${n} named`).toEqual(fullSort(values, named));
+      }
+    }
+  });
+
+  it('compares each value about once, whatever order the rows come in', () => {
+    // Newest first is a common order; inserting nearly every value into the list of seven cost about 8 comparisons each.
+    const values = Array.from({ length: 10_000 }, (_, i) => `name-${String(10_000 - i).padStart(5, '0')}`);
+    let calls = 0;
+    const original = Object.getOwnPropertyDescriptor(Intl.Collator.prototype, 'compare')!.get!;
+    const spy = vi.spyOn(Intl.Collator.prototype, 'compare', 'get').mockImplementation(function (
+      this: Intl.Collator,
+    ) {
+      const compare = original.call(this);
+      return (a: string, b: string) => {
+        calls++;
+        return compare(a, b);
+      };
+    });
+    try {
+      expect(seriesKeys(values, () => false).keys).toEqual([
+        ...Array.from({ length: 7 }, (_, i) => `name-0000${i + 1}`),
+        OTHER,
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(calls).toBeLessThan(15_000);
+  });
+
   it('does not sort every value with localeCompare', () => {
     const values = Array.from({ length: 5_000 }, (_, i) => `name-${(i * 7919) % 100_003}`);
     const spy = vi.spyOn(String.prototype, 'localeCompare');
