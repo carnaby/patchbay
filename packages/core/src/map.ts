@@ -9,7 +9,7 @@
  */
 
 import { type ChartBuildOptions, OTHER, seriesKeys } from './chart.ts';
-import { mappedColor, seriesColors } from './colors.ts';
+import { type ColorMap, mappedColor, seriesColors } from './colors.ts';
 import { DIMMED_OPACITY, rowSelected } from './cross-filter.ts';
 import { formatNumber, formatTime } from './format.ts';
 import type { MapConfig } from './schema.ts';
@@ -219,6 +219,22 @@ function dotSize(value: Scalar | undefined, range: { min: number; max: number })
   return Math.sqrt(a + (b - a) * Math.min(1, Math.max(0, t)));
 }
 
+/**
+ * The entities a map draws (`rows` are the ones `mapRows` keeps), split and folded as charts split series. Without
+ * `series` there is one unnamed group.
+ */
+export function mapEntities(
+  config: MapConfig,
+  rows: readonly Row[],
+  entityColors: ColorMap | undefined,
+): { keys: string[]; folded: boolean } {
+  if (!config.series) return { keys: [''], folded: false };
+  return seriesKeys(
+    rows.map((r) => r[config.series!] ?? null),
+    (k) => mappedColor(k, config.colors, entityColors) !== undefined,
+  );
+}
+
 export function buildMapOption(
   config: MapConfig,
   table: DataTable,
@@ -257,13 +273,7 @@ export function buildMapOption(
 
   // Group rows by entity exactly as charts split series, and colour them the same way: the widget's colour map,
   // then the dashboard's, then the palette slots left free. An entity keeps its colour on charts and maps alike.
-  const named = (k: string) => mappedColor(k, config.colors, opts.entityColors) !== undefined;
-  const { keys, folded } = config.series
-    ? seriesKeys(
-        rows.map((r) => r[config.series!] ?? null),
-        named,
-      )
-    : { keys: [''], folded: false };
+  const { keys, folded } = mapEntities(config, rows, opts.entityColors);
   const keySet = new Set(keys);
   const groupOf = (row: Row) => {
     if (!config.series) return '';
