@@ -36,10 +36,10 @@ importers:
         version: 0.1.2
       '@hono/node-server':
         specifier: ^2.1.11
-        version: 2.1.11(hono@4.13.23)
+        version: 2.1.11(hono@5.0.3)
       '@modelcontextprotocol/hono':
         specifier: ^2.0.2
-        version: 2.0.2(@modelcontextprotocol/server@2.5.0)(hono@4.13.23)
+        version: 2.0.2(@modelcontextprotocol/server@2.5.0)(hono@5.0.3)
       '@modelcontextprotocol/server':
         specifier: ^2.5.0
         version: 2.5.0
@@ -59,8 +59,8 @@ importers:
         specifier: ^5.12.1
         version: 5.12.1
       hono:
-        specifier: ^4.13.23
-        version: 4.13.23
+        specifier: ^5.0.3
+        version: 5.0.3
       nanoid:
         specifier: ^6.0.2
         version: 6.0.2
@@ -932,9 +932,9 @@ packages:
   hast-util-whitespace@3.0.0:
     resolution: {integrity: sha512-88JUN06ipLwsnv+dVn+OIYOvAuvBMy/Qoi6O7mQHxdPXpjy+Cd6xRkWwux7DKO+4sYILtLBRIKgsdpS2gQc7qw==}
 
-  hono@4.13.23:
-    resolution: {integrity: sha512-OS90dj7dcsftEEWCOef8jRbnHE5lbrOq0hNRqjSyPsOnaGZvvfof1KS05hQNb4kUOCfDq1mG3PmHoX37DMnHQg==}
-    engines: {node: '>=16.9.0'}
+  hono@5.0.3:
+    resolution: {integrity: sha512-2xMH6gh8+aX9cAOtx+IflNZIwEHP5tvs7ENACWW07kyAIAdSqKl3XkfcTvZLfIgmAuPvhOSVcCW6toMOMpHANw==}
+    engines: {node: '>=22.12.0'}
 
   html-url-attributes@3.0.1:
     resolution: {integrity: sha512-ol6UPyBWqsrO6EJySPz2O7ZSr856WDrEzM5zMqp+FJJLGMW35cLYmmZnl0vztAZxRUoNZJFTCohfjuIJ8I4QBQ==}
@@ -1560,9 +1560,9 @@ snapshots:
     dependencies:
       '@carnaby/safe-fetch': 0.1.2
 
-  '@hono/node-server@2.1.11(hono@4.13.23)':
+  '@hono/node-server@2.1.11(hono@5.0.3)':
     dependencies:
-      hono: 4.13.23
+      hono: 5.0.3
 
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:
@@ -1598,10 +1598,10 @@ snapshots:
     dependencies:
       zod: 4.6.7
 
-  '@modelcontextprotocol/hono@2.0.2(@modelcontextprotocol/server@2.5.0)(hono@4.13.23)':
+  '@modelcontextprotocol/hono@2.0.2(@modelcontextprotocol/server@2.5.0)(hono@5.0.3)':
     dependencies:
       '@modelcontextprotocol/server': 2.5.0
-      hono: 4.13.23
+      hono: 5.0.3
 
   '@modelcontextprotocol/server@2.5.0':
     dependencies:
@@ -2074,7 +2074,7 @@ snapshots:
     dependencies:
       '@types/hast': 3.0.5
 
-  hono@4.13.23: {}
+  hono@5.0.3: {}
 
   html-url-attributes@3.0.1: {}
 
