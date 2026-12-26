@@ -23,25 +23,25 @@
   },
   "dependencies": {
     "@patchbay/core": "workspace:*",
-    "@tanstack/react-query": "^5.108.7",
+    "@tanstack/react-query": "^5.108.9",
     "clsx": "^2.1.1",
     "echarts": "^6.1.0",
-    "immer": "^11.2.14",
-    "lucide-react": "^1.89.0",
+    "immer": "^11.2.26",
+    "lucide-react": "^1.95.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-grid-layout": "^2.4.0",
     "react-markdown": "^10.1.0",
-    "react-router": "^8.5.3",
-    "zustand": "^5.1.0"
+    "react-router": "^8.5.5",
+    "zustand": "^5.1.1"
   },
   "devDependencies": {
     "@resvg/resvg-js": "^2.6.2",
     "@tailwindcss/vite": "^4.3.5",
-    "@types/react": "^19.3.3",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.3.1",
+    "@vitejs/plugin-react": "^6.4.0",
     "tailwindcss": "^4.3.5",
-    "vite": "^8.4.2"
+    "vite": "^8.4.5"
   }
 }
