@@ -6,6 +6,12 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
 
 ## [Unreleased]
 
+### Added
+
+- A "Refresh data" button in the dashboard toolbar (in the More menu on phones) asks for current data right away instead
+  of waiting for the next interval. The server still keeps each source's minimum interval, so clicking repeatedly does
+  not send an API more requests.
+
 ## [0.5.0] - 2026-12-31
 
 ### Added
