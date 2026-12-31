@@ -68,29 +68,103 @@ function tooltip(theme: ChartTheme, trigger: 'axis' | 'item', config: ChartConfi
   };
 }
 
-const byName = (a: string, b: string) => a.localeCompare(b, 'en', { numeric: true });
+// One collator for every sort: localeCompare with a locale builds a new one per comparison, which made 10,000 series
+// values cost seconds of the server's main thread.
+const nameOrder = new Intl.Collator('en', { numeric: true });
+export const byName = (a: string, b: string) => nameOrder.compare(a, b);
+
+/** Distinct values in order of first appearance; a missing value is called "(empty)". */
+export function distinctKeys(values: Iterable<Scalar>): string[] {
+  const set = new Set<string>();
+  for (const v of values) set.add(v === null ? '(empty)' : String(v));
+  return [...set];
+}
+
+/** Computes what widgets on the same table and columns share, once per `key`. */
+export type Shared = (key: string, compute: () => string[]) => string[];
+
+const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
 
 /**
- * Distinct values sorted by name, folding the tail into "Other". Keys with a colour of their own are kept out of
- * "Other" first: someone named that entity, so it should stay visible.
+ * The `count` first of `keys` by name, ties in the order given, found in one pass: sorting all of them is what
+ * made thousands of series values slow. Equal to `[...keys].sort(byName).slice(0, count)`.
+ *
+ * The keys are visited in a scattered order, not as given: rows often come newest first, so the names descend, every
+ * one beats the worst of the list and is inserted at the cost of about 8 comparisons. Scattered, almost all are
+ * rejected by one comparison whatever the order. A tie is broken by the position in `keys`, so the result is the same.
  */
-export function seriesKeys(
-  values: Scalar[],
+function smallest(keys: readonly string[], count: number): string[] {
+  if (count <= 0) return [];
+  const best: { key: string; at: number }[] = [];
+  const before = (a: { key: string; at: number }, b: { key: string; at: number }) =>
+    byName(a.key, b.key) || a.at - b.at;
+  // A step coprime to the length visits every position once; a fixed one keeps the result reproducible.
+  let step = Math.floor(keys.length * 0.618) + 1;
+  while (gcd(step, keys.length) !== 1) step++;
+  for (let n = 0, at = 0; n < keys.length; n++, at = (at + step) % keys.length) {
+    const item = { key: keys[at]!, at };
+    if (best.length === count && before(best[count - 1]!, item) <= 0) continue;
+    let i = best.length;
+    while (i > 0 && before(item, best[i - 1]!) < 0) i--;
+    best.splice(i, 0, item);
+    if (best.length > count) best.pop();
+  }
+  return best.map((b) => b.key);
+}
+
+/**
+ * Distinct keys (`distinctKeys`) sorted by name, folding the tail into "Other". Keys with a colour of their
+ * own are kept out of "Other" first: someone named that entity, so it should stay visible.
+ */
+export function foldKeys(
+  seen: readonly string[],
   named: (key: string) => boolean,
 ): { keys: string[]; folded: boolean } {
-  const seen: string[] = [];
-  const set = new Set<string>();
-  for (const v of values) {
-    const k = v === null ? '(empty)' : String(v);
-    if (!set.has(k)) {
-      set.add(k);
-      seen.push(k);
+  if (seen.length <= MAX_SERIES) return { keys: [...seen].sort(byName), folded: false };
+  const mine = seen.filter(named);
+  const kept = [
+    ...smallest(mine, MAX_SERIES - 1),
+    ...smallest(
+      seen.filter((k) => !named(k)),
+      MAX_SERIES - 1 - Math.min(mine.length, MAX_SERIES - 1),
+    ),
+  ];
+  return { keys: [...kept.sort(byName), OTHER], folded: true };
+}
+
+/**
+ * The entities a chart draws, in the order its colours are assigned: series values (sorted, the tail folded into
+ * "Other"), the y columns, or the slice labels of a pie. Funnel stages and heatmaps have none. Applies `maxPoints`
+ * itself, so callers may pass the whole table.
+ */
+export function chartEntities(
+  config: ChartConfig,
+  table: DataTable,
+  entityColors: ColorMap | undefined,
+  shared?: Shared,
+): { keys: string[]; folded: boolean } {
+  const rows = table.rows.length > config.maxPoints ? table.rows.slice(-config.maxPoints) : table.rows;
+  switch (config.kind) {
+    case 'funnel':
+    case 'heatmap':
+      return { keys: [], folded: false };
+    case 'pie':
+    case 'donut': {
+      const { names, folded } = proportionItems(config, { ...table, rows });
+      return { keys: names, folded };
+    }
+    case 'radar':
+      return { keys: config.y, folded: false };
+    default: {
+      if (!config.series) return { keys: config.y, folded: false };
+      const series = config.series;
+      const distinct = () => distinctKeys(rows.map((r) => r[series] ?? null));
+      return foldKeys(
+        shared ? shared(`chart\0${series}\0${config.maxPoints}`, distinct) : distinct(),
+        (k) => mappedColor(k, config.colors, entityColors) !== undefined,
+      );
     }
   }
-  seen.sort(byName);
-  if (seen.length <= MAX_SERIES) return { keys: seen, folded: false };
-  const kept = [...seen.filter(named), ...seen.filter((k) => !named(k))].slice(0, MAX_SERIES - 1);
-  return { keys: [...kept.sort(byName), OTHER], folded: true };
 }
 
 function emptyOption(theme: ChartTheme, message: string): Option {
@@ -170,10 +244,7 @@ function cartesianOption(
   const groups: Series[] = [];
   let folded = false;
   if (config.series) {
-    const split = seriesKeys(
-      table.rows.map((r) => r[config.series!] ?? null),
-      (k) => mappedColor(k, config.colors, opts.entityColors) !== undefined,
-    );
+    const split = chartEntities(config, table, opts.entityColors);
     const keys = split.keys;
     folded = split.folded;
     const keySet = new Set(keys);
@@ -474,13 +545,15 @@ function widenForLines(axis: Option, config: ChartConfig, values: number[]) {
   }
 }
 
-function proportionOption(
+/**
+ * The slices of a pie, donut or funnel: totals per label, largest first and folded into "Other" past the limit
+ * (funnel stages keep their order and are never folded). `folded` is true only for an "Other" the fold made, not
+ * for a real label of that name.
+ */
+function proportionItems(
   config: ChartConfig,
   table: DataTable,
-  theme: ChartTheme,
-  base: Option,
-  opts: ChartBuildOptions,
-): Option {
+): { items: { name: string; value: number }[]; names: string[]; folded: boolean } {
   const y = config.y[0]!;
   const totals = new Map<string, number>();
   for (const row of table.rows) {
@@ -488,8 +561,7 @@ function proportionOption(
     const v = row[y];
     if (typeof v === 'number') totals.set(k, (totals.get(k) ?? 0) + v);
   }
-  let items: { name: string; value: number; itemStyle?: { color?: string | undefined; opacity?: number } }[] =
-    [...totals.entries()].map(([name, value]) => ({ name, value }));
+  let items = [...totals.entries()].map(([name, value]) => ({ name, value }));
   if (config.kind !== 'funnel') {
     items.sort((a, b) => b.value - a.value);
     const limit = config.kind === 'pie' || config.kind === 'donut' ? 6 : MAX_SERIES;
@@ -498,11 +570,25 @@ function proportionOption(
       items = [...items.slice(0, limit - 1), { name: OTHER, value: rest }];
     }
   }
+  // Sorted by label: slices take their colour from the label, so this order decides which entity gets which.
+  const names = items.map((i) => i.name).sort(byName);
+  return { items, names, folded: items.some((i) => i.name === OTHER) && !totals.has(OTHER) };
+}
+
+function proportionOption(
+  config: ChartConfig,
+  table: DataTable,
+  theme: ChartTheme,
+  base: Option,
+  opts: ChartBuildOptions,
+): Option {
+  const proportion = proportionItems(config, table);
+  let items: { name: string; value: number; itemStyle?: { color?: string | undefined; opacity?: number } }[] =
+    proportion.items;
   if (config.kind !== 'funnel') {
     // Slices stay sorted by value but take their colour from the label, so two slices whose values cross keep
     // their colours. The surface-coloured border keeps neighbours apart now that they are not adjacent slots.
-    const folded = items.some((i) => i.name === OTHER) && !totals.has(OTHER);
-    const names = items.map((i) => i.name).sort(byName);
+    const { folded, names } = proportion;
     const colors = seriesColors(names, config.colors, theme, {
       entityColors: opts.entityColors,
       other: folded ? OTHER : undefined,
@@ -631,7 +717,9 @@ function radarOption(
   opts: ChartBuildOptions,
 ): Option {
   const rows = table.rows.slice(0, 24);
-  const colors = seriesColors(config.y, config.colors, theme, { entityColors: opts.entityColors });
+  const colors = seriesColors(chartEntities(config, table, opts.entityColors).keys, config.colors, theme, {
+    entityColors: opts.entityColors,
+  });
   const indicators = rows.map((r) => {
     const max = Math.max(...config.y.map((y) => (typeof r[y] === 'number' ? (r[y] as number) : 0)));
     return { name: String(r[config.x] ?? ''), max: max > 0 ? max * 1.15 : 1 };

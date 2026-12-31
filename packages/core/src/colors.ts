@@ -35,7 +35,7 @@ export function bandFor<B extends { upTo: number }>(
 }
 
 /** The categorical slot a colour occupies in this theme, or -1. */
-function paletteSlot(color: Color, theme: ChartTheme): number {
+export function paletteSlot(color: Color, theme: ChartTheme): number {
   const accent = /^accent-([1-8])$/.exec(color);
   if (accent) return Number(accent[1]) - 1;
   return theme.categorical.findIndex((c) => c.toLowerCase() === color.toLowerCase());

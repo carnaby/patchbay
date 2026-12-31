@@ -6,7 +6,9 @@ Monorepo (pnpm): `packages/core` (pure domain logic, shared), `apps/server` (Hon
 ## Commands
 
 - `pnpm dev` runs the API (:8787) and the web app (:5173, proxies the API). Copy `.env.example` to `.env` first.
-- `pnpm test`, `pnpm typecheck`, `pnpm lint` must pass before committing. `pnpm format` fixes formatting.
+- `pnpm test`, `pnpm typecheck`, `pnpm lint` must pass before committing, and `pnpm build` before opening a pull
+  request: CI runs it, and it checks that the map code stays in its own lazily loaded chunk. `pnpm format` fixes
+  formatting.
 - `OFFLINE=1` makes every connector return synthetic data (no network needed).
 
 ## Rules of the codebase
@@ -63,8 +65,9 @@ section and check its "Overený stav" against reality before relying on it.
 
 @docs/handoff/patchbay-agent.md
 
-If the import above is empty (Claude Code on the web, a fresh clone), the file is not on disk: before anything else
-call `recall` for `patchbay` with `include_state: true`, which returns it.
+If the import above is empty (Claude Code on the web, a fresh clone), the file is not on disk. If you have the Tabula
+tools, first call `recall` for `patchbay` with `include_state: true`, which returns it. If you do not (outside
+contributors), skip this section; the rest of this file is enough.
 
 ## Memory (Tabula)
 

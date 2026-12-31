@@ -300,13 +300,25 @@ export function useDatasetResult(dashboardId: string, dataset: Dataset | undefin
   return useDatasetState(dashboardId, dataset, live).query;
 }
 
-/** Column names of other datasets' current results, for the join and union step editors. */
-export function useDatasetColumns(dashboardId: string, ids: readonly string[]): (id: string) => string[] {
+/**
+ * Current results of several datasets, for editor features that look across widgets. `pending` is true while a
+ * listed dataset that can be fetched has neither data nor an error; a failed one is simply missing from `results`.
+ * `unsaved` is true when a listed dataset has an edit the server does not have yet: its query waits for the save,
+ * so `pending` does not count it.
+ *
+ * Unlike a widget (`choice.ready` in `useDatasetState`), this does not wait for a filter's data-driven choices. The
+ * consequence is one extra request for each listed dataset that uses the filter, under a key that is dropped after the
+ * filter is reset.
+ */
+export function useDatasetResults(
+  dashboardId: string,
+  ids: readonly string[],
+): { results: Map<string, DatasetResult>; pending: boolean; unsaved: boolean } {
   const doc = useEditor((s) => s.doc);
   const saved = useEditor((s) => s.saved);
   const raw = useParameters((s) => s.raw);
   const ready = useParameters((s) => s.dashboardId === dashboardId);
-  const results = useQueries({
+  const queries = useQueries({
     queries: ids.map((id) => {
       const view = doc ? viewKey(doc, id, raw) : '';
       return {
@@ -317,5 +329,23 @@ export function useDatasetColumns(dashboardId: string, ids: readonly string[]): 
       };
     }),
   });
-  return (id) => results[ids.indexOf(id)]?.data?.table.columns.map((c) => c.name) ?? [];
+  const found = new Map<string, DatasetResult>();
+  ids.forEach((id, i) => {
+    const data = queries[i]?.data;
+    if (data) found.set(id, data);
+  });
+  const unsaved = ids.some((id) => !datasetInSync(saved, doc, id));
+  return {
+    results: found,
+    pending: ids.some(
+      (id, i) => datasetInSync(saved, doc, id) && queries[i]?.data === undefined && !queries[i]?.isError,
+    ),
+    unsaved,
+  };
+}
+
+/** Column names of other datasets' current results, for the join and union step editors. */
+export function useDatasetColumns(dashboardId: string, ids: readonly string[]): (id: string) => string[] {
+  const { results } = useDatasetResults(dashboardId, ids);
+  return (id) => results.get(id)?.table.columns.map((c) => c.name) ?? [];
 }

@@ -8,6 +8,7 @@ export * from './clock.ts';
 export * from './colors.ts';
 export * from './cross-filter.ts';
 export * from './csv.ts';
+export * from './entity-colors.ts';
 export * from './export.ts';
 export * from './expr.ts';
 export * from './format.ts';

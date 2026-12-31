@@ -204,7 +204,7 @@ export function SharePanel({
           ) : null}
         </Card>
 
-        <EntityColorsCard />
+        <EntityColorsCard dashboardId={dashboardId} />
 
         <Card className="space-y-2 p-4">
           <div className="text-[13px] font-medium text-ink-2">More</div>
