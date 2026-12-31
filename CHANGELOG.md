@@ -6,6 +6,8 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-31
+
 ### Added
 
 - `render_snapshot` of a whole dashboard tells agents that may edit it when the same entity has different colours in
@@ -17,6 +19,17 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
   and what does not fit stays automatic. A KPI sparkline turns neutral on a dashboard with entity colours when no
   entity is in focus, so the first click can change it. A named entity is kept out of "Other" first, so in a chart with
   more than eight series a shared entity may now appear and another one move into "Other".
+
+### Changed
+
+- Charts with many series draw faster: picking which series to show no longer sorts every name.
+- Dependency updates: MCP SDK 2.5.0, TanStack Query 5.108.7, lucide-react 1.89.0, Vite 8.4.2,
+  @vitejs/plugin-react 6.3.1, Biome 2.6.10.
+
+### Security
+
+- hono is updated to 4.13.26 (low severity advisory for versions before it). The flaw is in hono's AWS Lambda adapters,
+  which Patchbay does not use.
 
 ## [0.4.1] - 2026-12-07
 
@@ -461,7 +474,8 @@ The server was reviewed adversarially before release, and every finding has a re
 - Hostile feeds are parsed in linear time off the main thread; snapshot drawing is bounded per render.
 - `URL_SOURCES=signed-in` keeps strangers from making a public instance fetch arbitrary addresses.
 
-[Unreleased]: https://github.com/carnaby/patchbay/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/carnaby/patchbay/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/carnaby/patchbay/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/carnaby/patchbay/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/carnaby/patchbay/compare/v0.3.6...v0.4.0
 [0.3.6]: https://github.com/carnaby/patchbay/compare/v0.3.5...v0.3.6
