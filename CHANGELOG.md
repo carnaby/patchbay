@@ -6,6 +6,19 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-31
+
+### Added
+
+- A "Refresh data" button in the dashboard toolbar (in the More menu on phones) asks for current data right away instead
+  of waiting for the next interval. The server still keeps each source's minimum interval, so clicking repeatedly does
+  not send an API more requests.
+
+### Security
+
+- hono is updated to 4.13.28. Before, a `HEAD` request to a dashboard's live stream left the stream and its refresh
+  loops running on the server until a restart, and 30 of them kept their sender's address from opening live streams.
+
 ## [0.5.0] - 2026-12-31
 
 ### Added
@@ -474,7 +487,8 @@ The server was reviewed adversarially before release, and every finding has a re
 - Hostile feeds are parsed in linear time off the main thread; snapshot drawing is bounded per render.
 - `URL_SOURCES=signed-in` keeps strangers from making a public instance fetch arbitrary addresses.
 
-[Unreleased]: https://github.com/carnaby/patchbay/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/carnaby/patchbay/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/carnaby/patchbay/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/carnaby/patchbay/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/carnaby/patchbay/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/carnaby/patchbay/compare/v0.3.6...v0.4.0

@@ -1,7 +1,7 @@
 {
   "name": "@patchbay/server",
   "description": "Patchbay server: REST, SSE, MCP, OAuth, connectors, storage and the PNG renderer.",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "private": true,
   "license": "MIT",
   "homepage": "https://github.com/carnaby/patchbay#readme",
@@ -30,7 +30,7 @@
     "arctic": "^3.7.0",
     "echarts": "^6.1.0",
     "fast-xml-parser": "^5.12.1",
-    "hono": "^4.13.26",
+    "hono": "^4.13.28",
     "nanoid": "^6.0.2",
     "papaparse": "^5.7.1",
     "zod": "^4.6.7"
