@@ -6,6 +6,13 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
 
 ## [Unreleased]
 
+### Changed
+
+- A response compressed with `deflate` is refused, with an error that says so (`@carnaby/safe-fetch` 0.2.0). Patchbay does
+  not ask for it, so only a server that ignores the request's `Accept-Encoding` is affected.
+- Dependency updates: `@carnaby/vault` 0.2.2, MCP SDK 2.6.0, @hono/node-server 2.2.0, TanStack Query 5.109.0, immer
+  11.2.26, React Router 8.5.5, lucide-react 1.96.0, Vite 8.4.6, TypeScript 7.1.2, Biome 2.6.12.
+
 ### Security
 
 - hono is updated to 4.13.28. Before, a `HEAD` request to a dashboard's live stream left the stream and its refresh
