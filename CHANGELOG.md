@@ -12,6 +12,11 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
   of waiting for the next interval. The server still keeps each source's minimum interval, so clicking repeatedly does
   not send an API more requests.
 
+### Security
+
+- hono is updated to 4.13.28. Before, a `HEAD` request to a dashboard's live stream left the stream and its refresh
+  loops running on the server until a restart, and 30 of them kept their sender's address from opening live streams.
+
 ## [0.5.0] - 2026-12-31
 
 ### Added

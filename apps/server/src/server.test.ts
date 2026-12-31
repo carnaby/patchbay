@@ -38,8 +38,10 @@ beforeAll(async () => {
   deps = await createDeps(config);
   // Every request here comes from one unknown address, so the real per-address write budget (60, then 2 a second)
   // would make the later tests pass or fail by how fast the earlier ones ran: CI on Linux used it up, Windows did not.
+  // The same goes for new dashboards (20, then 1 a minute), which this file as a whole uses up.
   // RateLimiter itself is tested in proxy.test.ts; the other limits of this file stay real.
   deps.limits.writes = new RateLimiter(100_000, 100_000);
+  deps.limits.creates = new RateLimiter(100_000, 100_000);
   app = createApp(deps);
 });
 
@@ -2255,6 +2257,18 @@ describe('hardening (security review regressions)', () => {
       if (done) break;
     }
     expect(deps.hub.watchers(id)).toBe(0);
+  });
+
+  it('leaves nothing running after a HEAD request to a live stream', async () => {
+    const id = (await call('/api/dashboards', { body: { template: 'live-signal' } })).json.envelope.meta.id;
+    // More than one address may hold open at once: a stream that never ends would also lock its viewers out.
+    for (let i = 0; i < 31; i++) {
+      const res = await app.request(`${BASE}/api/dashboards/${id}/events`, { method: 'HEAD' });
+      expect(res.status).toBe(200);
+      expect(res.body).toBeNull();
+    }
+    await vi.waitFor(() => expect(deps.hub.watchers(id)).toBe(0));
+    expect(deps.hub.activeTimers()).toBe(0);
   });
 
   it('does not leak refresh loops when viewers come and go quickly', async () => {
