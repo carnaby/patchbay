@@ -6,6 +6,11 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
 
 ## [Unreleased]
 
+### Fixed
+
+- Adding or removing a widget, by hand or by an agent, no longer restarts the other widgets: a gauge's number dropped to
+  0 and counted up again.
+
 ## [0.5.1] - 2026-12-31
 
 ### Added
