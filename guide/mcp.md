@@ -54,6 +54,24 @@ Scopes:
 
 There is intentionally no delete tool.
 
+Claude Code can ask you each time an agent is about to make a dashboard public, while other edits stay allowed. Add
+these rules to a settings file such as `~/.claude/settings.json` (Claude Code 2.1.352 or later). There are two because
+a dashboard can also be created public:
+
+```json
+{
+  "permissions": {
+    "ask": [
+      "mcp__patchbay__set_visibility(visibility:public)",
+      "mcp__patchbay__create_dashboard(visibility:public)"
+    ]
+  }
+}
+```
+
+`patchbay` is the name the server was added under. For a claude.ai connector of that name, the tools start with
+`mcp__claude_ai_patchbay__` instead.
+
 Input schemas are JSON Schema 2020-12. Closed sets are enums: `create_dashboard.template` and the connector id in a
 source. Unknown ids are rejected (an operation that adds or re-points a dataset to an unknown connector fails the whole
 batch), but dashboards saved with a since-removed connector still load and accept edits that leave that source alone.
