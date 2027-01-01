@@ -7,15 +7,7 @@
 import type { Column, DataTable, Scalar } from './table.ts';
 
 export type ColumnRole =
-  | 'time'
-  | 'measure'
-  | 'dimension'
-  | 'identifier'
-  | 'text'
-  | 'latitude'
-  | 'longitude'
-  | 'url'
-  | 'flag';
+  'time' | 'measure' | 'dimension' | 'identifier' | 'text' | 'latitude' | 'longitude' | 'url' | 'flag';
 
 export interface ColumnProfile extends Column {
   role: ColumnRole;

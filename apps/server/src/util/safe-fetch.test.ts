@@ -5,6 +5,7 @@
  * `fakeResolver`, never through real DNS.
  */
 import { randomBytes } from 'node:crypto';
+import { deflateSync } from 'node:zlib';
 import {
   type CredentialProvider,
   parsePrivateHosts,
@@ -485,6 +486,10 @@ describe('the layer against a fake upstream', () => {
           case '/slow-hop':
             setTimeout(() => redirect(res, 302, '/slow-end'), 300);
             return;
+          case '/deflate':
+            res.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'deflate' });
+            res.end(deflateSync('{"ok":true}'));
+            return;
           case '/slow-end':
             setTimeout(() => json(res, 200, { ok: true }), 300);
             return;
@@ -511,6 +516,14 @@ describe('the layer against a fake upstream', () => {
     await expect(
       safeFetchJson(`${api.origin}/large`, { maxBytes: 1024, privateHosts: local }),
     ).rejects.toMatchObject({ status: 502, message: 'Response larger than 1 KB', lasting: false });
+  });
+
+  it('refuses a response compressed with deflate and says why', async () => {
+    await expect(safeFetchJson(`${api.origin}/deflate`, { privateHosts: local })).rejects.toMatchObject({
+      status: 502,
+      message: 'The response is compressed with deflate, which is not supported',
+      lasting: false,
+    });
   });
 
   it('maxValues refuses before parsing', async () => {
