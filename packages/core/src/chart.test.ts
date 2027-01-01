@@ -149,7 +149,7 @@ describe('x labels at the ends of a category axis without a gap', () => {
     expect(horizontal.yAxis.axisLabel.alignMinLabel).toBeUndefined();
   });
 
-  it('leaves time axes as they were', () => {
+  it('does not align the labels of time axes', () => {
     const dated = inferTable(
       [
         { at: Date.UTC(2026, 0, 1), temp: 1 },
@@ -158,7 +158,9 @@ describe('x labels at the ends of a category axis without a gap', () => {
       { types: { at: 'time' } },
     );
     const axis = label({ kind: 'line', x: 'at' }, dated);
-    expect(axis).toEqual({ color: THEMES.light.muted, hideOverlap: true });
+    expect(axis).toMatchObject({ color: THEMES.light.muted, hideOverlap: true });
+    expect(axis.alignMinLabel).toBeUndefined();
+    expect(axis.alignMaxLabel).toBeUndefined();
   });
 });
 

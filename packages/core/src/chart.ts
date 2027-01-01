@@ -374,7 +374,9 @@ function cartesianOption(
     ...axisStyle(theme),
     splitLine: { show: false },
     ...(categories ? { data: categories } : {}),
-    ...(isTime ? { axisLabel: { color: theme.muted, hideOverlap: true } } : {}),
+    ...(isTime
+      ? { axisLabel: { ...axisStyle(theme).axisLabel, formatter: timeLabels(table, config.x) } }
+      : {}),
     // Without a gap the first and last labels sit on the grid's edges and half of each would fall outside the card;
     // aligned inward they stay whole.
     ...(axisKind === 'category' && markType !== 'bar'
@@ -447,6 +449,36 @@ function cartesianOption(
 }
 
 const DAY_MS = 86_400_000;
+
+/** Above this span ECharts steps a time axis by months or more, never by days. */
+const DAY_STEPS_MS = 120 * DAY_MS;
+
+/**
+ * Label templates of a time axis: ECharts' defaults, except for the first day of a year on an axis of days or hours.
+ * ECharts writes the year there whatever the axis steps by, so a week from 1 January read "2027 2 3"; the month reads
+ * like the start of every other month. All units are listed because naming one turns off the bold upper level
+ * ("primary") of the others, and always, because the web app merges an update into the old option.
+ */
+function timeLabels(table: DataTable, field: string): Record<string, string[]> {
+  let min = Infinity;
+  let max = -Infinity;
+  for (const row of table.rows) {
+    const v = row[field];
+    if (typeof v !== 'number') continue;
+    if (v < min) min = v;
+    if (v > max) max = v;
+  }
+  const levels = (template: string) => [template, `{primary|${template}}`];
+  return {
+    year: levels(max - min <= DAY_STEPS_MS ? '{MMM}' : '{yyyy}'),
+    month: levels('{MMM}'),
+    day: levels('{d}'),
+    hour: levels('{HH}:{mm}'),
+    minute: levels('{HH}:{mm}'),
+    second: levels('{HH}:{mm}:{ss}'),
+    millisecond: levels('{HH}:{mm}:{ss} {SSS}'),
+  };
+}
 
 /**
  * Whether every x value is a UTC midnight: day, week, month or year buckets, or bare dates, which the app reads as UTC.
