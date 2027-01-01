@@ -1,4 +1,4 @@
-import type { DashboardEnvelope } from '@patchbay/core';
+import { type DashboardEnvelope, isDataWidgetType } from '@patchbay/core';
 import { useQuery } from '@tanstack/react-query';
 import {
   Bot,
@@ -17,6 +17,7 @@ import {
   Pencil,
   Plus,
   Redo2,
+  RefreshCw,
   Share2,
   SlidersHorizontal,
   Sun,
@@ -46,6 +47,7 @@ import { setMuted, useSoundSettings } from '../lib/sounds.ts';
 import { useEditor } from '../state/editor.ts';
 import { useParameterUrl } from '../state/parameter-url.ts';
 import { filterSummaryLine, useParameters } from '../state/parameters.ts';
+import { type RefreshState, useRefreshData } from '../state/refresh.ts';
 import { soundWidgets, useSoundCues } from '../state/sound-cues.ts';
 import { useAutosave, useLiveEvents } from '../state/sync.ts';
 import { ConnectAiPanel } from './ConnectAiPanel.tsx';
@@ -157,6 +159,8 @@ function Editor({ id }: { id: string }) {
   useAutosave();
   useSoundCues(id);
   const hasSounds = soundWidgets(doc.widgets).length > 0;
+  const hasData = doc.widgets.some((w) => isDataWidgetType(w.type));
+  const { state: refreshState, refresh } = useRefreshData(id);
   const [search, setSearch] = useSearchParams();
   // Fresh dashboards open straight in edit mode (/d/:id?edit=1).
   useEffect(() => {
@@ -263,7 +267,7 @@ function Editor({ id }: { id: string }) {
           {/*
           What stays visible as the screen narrows (nothing may overlap, everything stays reachable):
           - always: logo mark, title + status line, Edit/Done, and below lg the "More" menu;
-          - sm and up: the labelled Share button, theme and account;
+          - sm and up: refresh, the labelled Share button, theme and account;
           - lg and up: history, AI, present, TV info and mute inline, plus the editing tools in this row.
           Below lg the editing tools get a row of their own; everything else lives in the "More" menu.
           Below sm, controls grow to 40 px touch targets.
@@ -337,6 +341,7 @@ function Editor({ id }: { id: string }) {
               </IconButton>
               <TvInfo dashboardId={id} isPrivate={meta.visibility === 'private'} />
             </div>
+            {hasData ? <RefreshButton state={refreshState} onClick={refresh} /> : null}
             <Button
               size="sm"
               variant="secondary"
@@ -361,6 +366,7 @@ function Editor({ id }: { id: string }) {
               dashboardId={id}
               isPrivate={meta.visibility === 'private'}
               hasSounds={hasSounds}
+              onRefresh={hasData ? refresh : undefined}
               onPanel={setPanel}
               onPresent={() => void presentation.start()}
             />
@@ -523,6 +529,26 @@ function TitleButton({ title, hint, onClick }: { title: string; hint: string; on
   );
 }
 
+/** Below sm it is an item of the "More" menu. */
+function RefreshButton({ state, onClick }: { state: RefreshState; onClick: () => void }) {
+  const label = { idle: 'Refresh data', running: 'Refreshing data…', done: 'Data refreshed' }[state];
+  return (
+    // aria-disabled, not disabled: the button keeps the focus while it works.
+    <IconButton
+      label={label}
+      onClick={onClick}
+      aria-disabled={state === 'running'}
+      className="shrink-0 max-sm:hidden"
+    >
+      {state === 'done' ? (
+        <Check className="size-4 text-good" />
+      ) : (
+        <RefreshCw className={cx('size-4', state === 'running' && 'animate-spin')} />
+      )}
+    </IconButton>
+  );
+}
+
 /**
  * "Private"/"Public" next to the title. People look here when they want to share, so it opens the share panel.
  * The hit area reaches down to the toolbar's bottom edge to be easier to tap without covering the title.
@@ -552,12 +578,15 @@ function ToolbarMenu({
   dashboardId,
   isPrivate,
   hasSounds,
+  onRefresh,
   onPanel,
   onPresent,
 }: {
   dashboardId: string;
   isPrivate: boolean;
   hasSounds: boolean;
+  /** Missing when no widget has data. */
+  onRefresh: (() => void) | undefined;
   onPanel: (panel: Panel) => void;
   onPresent: () => void;
 }) {
@@ -581,6 +610,11 @@ function ToolbarMenu({
         >
           Share
         </MenuItem>
+        {onRefresh ? (
+          <MenuItem icon={<RefreshCw className="size-4" />} onSelect={onRefresh} className="sm:hidden">
+            Refresh data
+          </MenuItem>
+        ) : null}
         <MenuItem icon={<History className="size-4" />} onSelect={() => onPanel('versions')}>
           Version history
         </MenuItem>

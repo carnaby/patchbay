@@ -452,7 +452,8 @@ describe('options from a dataset column', () => {
       expect(spy).not.toHaveBeenCalled();
       expect(options).toHaveLength(200);
       const all = table.rows.map((r) => String(r.code));
-      const expected = all.sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).slice(0, 200);
+      // The order of localeCompare(b, 'en', { numeric: true }), which takes seconds here on a slow machine.
+      const expected = all.sort(new Intl.Collator('en', { numeric: true }).compare).slice(0, 200);
       expect(options).toEqual(expected);
       expect(distinctOptions(inferTable([{ c: 'b10' }, { c: 'b9' }, { c: 'B1' }, { c: 'a' }]), 'c')).toEqual([
         'a',
