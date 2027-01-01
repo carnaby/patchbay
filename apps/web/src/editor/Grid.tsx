@@ -1,6 +1,6 @@
 import { GRID_COLUMNS, type LayoutItem, readingOrder, type Widget } from '@patchbay/core';
 import { ArrowUpDown, X } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { GridLayout, type Layout, useContainerWidth, verticalCompactor } from 'react-grid-layout';
 import { IconButton, Kbd } from '../components/ui.tsx';
 import { useEditor } from '../state/editor.ts';
@@ -49,16 +49,12 @@ export function Grid({
   const editing = useEditor((s) => s.editing);
   const apply = useEditor((s) => s.apply);
   const { width, containerRef, mounted } = useContainerWidth();
+  // Only for a refused drag: RGL then shows a layout the document does not have, and nothing else would reset it. It
+  // follows every change of the layout prop by itself; a remount restarts every widget (a gauge counts up from 0).
   const [remount, setRemount] = useState(0);
 
   const widgets = useMemo(() => new Map(doc.widgets.map((w) => [w.id, w])), [doc.widgets]);
   const layout = useMemo(() => doc.layout.map((l) => ({ ...l })), [doc.layout]);
-
-  // Widgets added or removed elsewhere (another tab, an agent): force RGL to re-read the layout prop.
-  const count = doc.layout.length;
-  useEffect(() => {
-    if (count >= 0) setRemount((n) => n + 1);
-  }, [count]);
 
   const commit = (next: Layout) => {
     const items = next.map(({ i, x, y, w, h }) => ({ i, x, y, w, h }));

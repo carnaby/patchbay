@@ -1,6 +1,6 @@
 {
   "name": "patchbay",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Live dashboards that AI agents build over MCP: public APIs, your own files and private APIs behind a key, declarative pipelines, server-rendered snapshots.",
   "private": true,
   "license": "MIT",
@@ -27,9 +27,9 @@
     "format": "biome check --write ."
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.10",
-    "@types/node": "^26.6.11",
-    "typescript": "^7.0.2",
+    "@biomejs/biome": "^2.6.12",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   }
 }

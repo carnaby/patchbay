@@ -16,9 +16,7 @@ export type PrivateHostsFor = 'admins' | 'signed-in' | 'everyone';
 
 /** What a user's dashboards may reach, as the MCP reference tells agents. */
 export type NetworkAccess =
-  | { kind: 'public' }
-  | { kind: 'not-yours' }
-  | { kind: 'private'; entries: readonly string[] };
+  { kind: 'public' } | { kind: 'not-yours' } | { kind: 'private'; entries: readonly string[] };
 
 /** The port a URL connects to: the one it names, or its scheme's default (the URL parser drops an explicit default). */
 export function urlPort(url: URL): number {

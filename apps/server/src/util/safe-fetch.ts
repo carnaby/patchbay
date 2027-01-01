@@ -174,6 +174,9 @@ export function toHttpError(e: unknown, ctx: FailureContext): HttpError {
         return new HttpError(502, `Response larger than ${sizeLabel(ctx.maxBytes)}`);
       case 'timeout':
         return new HttpError(502, 'Request timed out');
+      case 'unsupported_encoding':
+        // The package never asks for deflate, so only a server that ignores Accept-Encoding gets here.
+        return new HttpError(502, 'The response is compressed with deflate, which is not supported');
       case 'connect_failed':
         return new HttpError(502, 'Request failed: could not connect');
       case 'aborted':

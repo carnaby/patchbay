@@ -6,6 +6,20 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
 
 ## [Unreleased]
 
+## [0.5.2] - 2027-01-01
+
+### Changed
+
+- A response compressed with `deflate` is refused, with an error that says so (`@carnaby/safe-fetch` 0.2.0). Patchbay does
+  not ask for it, so only a server that ignores the request's `Accept-Encoding` is affected.
+- Dependency updates: `@carnaby/vault` 0.2.2, MCP SDK 2.6.0, @hono/node-server 2.2.0, TanStack Query 5.109.0, immer
+  11.2.26, React Router 8.5.5, lucide-react 1.96.0, Vite 8.4.6, TypeScript 7.1.2, Biome 2.6.12.
+
+### Fixed
+
+- Adding or removing a widget, by hand or by an agent, no longer restarts the other widgets: a gauge's number dropped to
+  0 and counted up again.
+
 ## [0.5.1] - 2026-12-31
 
 ### Added
@@ -487,7 +501,8 @@ The server was reviewed adversarially before release, and every finding has a re
 - Hostile feeds are parsed in linear time off the main thread; snapshot drawing is bounded per render.
 - `URL_SOURCES=signed-in` keeps strangers from making a public instance fetch arbitrary addresses.
 
-[Unreleased]: https://github.com/carnaby/patchbay/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/carnaby/patchbay/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/carnaby/patchbay/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/carnaby/patchbay/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/carnaby/patchbay/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/carnaby/patchbay/compare/v0.4.0...v0.4.1
