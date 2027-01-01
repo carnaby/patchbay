@@ -20,7 +20,11 @@ await journey(
     // Gone after any navigation or reload, so it proves the page was never loaded again.
     await page.evaluate(() => {
       window.__sameDocument = true;
+      window.__widgets = [...document.querySelectorAll('main section')];
     });
+    // A rebuilt widget looks the same but starts again: a gauge counts up from 0.
+    const othersKept = () =>
+      page.evaluate(() => window.__widgets.length > 0 && window.__widgets.every((w) => w.isConnected));
     // The dot next to "live" is filled only while the event stream is connected.
     await check('live-connected', 'the page is connected to live changes', () =>
       page.locator('section span.animate-pulse.bg-good').first().isVisible(),
@@ -57,6 +61,7 @@ await journey(
     await check('live-no-reload', 'the page was not reloaded', () =>
       page.evaluate(() => window.__sameDocument === true),
     );
+    await check('live-others', 'the widgets that were there are not rebuilt', othersKept, { within: 0 });
     const undo = page.getByRole('button', { name: 'Undo', exact: true });
     await check('live-toast', 'a message names the agent and offers Undo', async () => {
       if ((await undo.count()) !== 1) return false;
@@ -68,6 +73,7 @@ await journey(
 
     await undo.click();
     await check('live-undo', 'Undo removes the widget from the page', async () => (await note.count()) === 0);
+    await check('live-undo-others', 'Undo does not rebuild the other widgets', othersKept, { within: 0 });
     await check(
       'live-undo-saved',
       'the agent no longer finds the widget either',

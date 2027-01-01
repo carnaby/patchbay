@@ -7,6 +7,7 @@ The owner can undo it with one click.
 
 - `live-connected` the page shows it is connected (a filled dot next to "live" on a widget).
 - `live-add`, `live-no-reload` the agent's widget appears in the page that was already open.
+- `live-others`, `live-undo-others` the widgets that were already there go on undisturbed.
 - `live-toast` a message says who changed what and offers **Undo**.
 - `live-undo`, `live-undo-saved` Undo removes the change for the user and for the agent.
 - `live-history` the version history credits the agent.
@@ -37,6 +38,6 @@ The owner can undo it with one click.
 - The message goes away after 8 seconds. Click Undo before anything slow.
 - The toolbar has its own undo button, only in edit mode, named `Undo (Ctrl+Z)`. Match `Undo` exactly.
 - The signed-out visitor causes a 404 in the console. The script expects that one and no other.
-- The number on the gauge trails the KPI for a moment after every update, because it is animated.
-- Known fault, not checked by the script: when a widget is added or removed, the gauge's number restarts from 0.
+- The number on the gauge trails the KPI for a moment after every update, because it is animated. A number
+  that falls to 0 and counts up again means the widget was rebuilt.
 - Not covered: an agent's edit while the user has unsaved changes (the "Conflict" banner).
