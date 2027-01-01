@@ -6,6 +6,8 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
 
 ## [Unreleased]
 
+## [0.5.2] - 2027-01-01
+
 ### Changed
 
 - A response compressed with `deflate` is refused, with an error that says so (`@carnaby/safe-fetch` 0.2.0). Patchbay does
@@ -499,7 +501,8 @@ The server was reviewed adversarially before release, and every finding has a re
 - Hostile feeds are parsed in linear time off the main thread; snapshot drawing is bounded per render.
 - `URL_SOURCES=signed-in` keeps strangers from making a public instance fetch arbitrary addresses.
 
-[Unreleased]: https://github.com/carnaby/patchbay/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/carnaby/patchbay/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/carnaby/patchbay/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/carnaby/patchbay/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/carnaby/patchbay/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/carnaby/patchbay/compare/v0.4.0...v0.4.1
