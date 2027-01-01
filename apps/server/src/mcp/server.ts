@@ -907,7 +907,8 @@ export function createMcp(deps: Deps) {
         title: 'Change visibility',
         description: 'public = anyone with the link can view; private = only the owner (after signing in).',
         inputSchema: z.object({ dashboardId, visibility: z.enum(['public', 'private']) }),
-        annotations: write,
+        // Safe to repeat: it sets a state and adds no version, so a client may retry it after a dropped connection.
+        annotations: { ...write, idempotentHint: true },
       },
       tool(SCOPES.write, async (args: { dashboardId: string; visibility: 'public' | 'private' }, p) => {
         const env = await dashboards.setVisibility(args.dashboardId, p, args.visibility);

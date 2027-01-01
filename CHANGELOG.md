@@ -6,6 +6,16 @@ Container images are published as `ghcr.io/carnaby/patchbay:<version>`; `latest`
 
 ## [Unreleased]
 
+### Changed
+
+- The MCP tool `set_visibility` is marked as safe to repeat, so a client may retry it after a dropped connection. The MCP
+  guide shows how to make Claude Code ask before an agent makes a dashboard public.
+
+### Fixed
+
+- A chart with a label per day or hour names 1 January "Jan", like the start of any other month, instead of the year: a
+  week from 1 January read "2027 2 3 4". Charts over months or years still show the year.
+
 ## [0.5.2] - 2027-01-01
 
 ### Changed

@@ -91,6 +91,34 @@ describe.each(['UTC', 'Europe/Bratislava', 'Asia/Tokyo', 'America/Los_Angeles'])
     ]);
   });
 
+  // ECharts names the first day of a year by the year whatever the axis steps by, so a week from 1 January read
+  // "2027 2 3 4".
+  it('names the month, not the year, where a daily or hourly axis crosses into a year', () => {
+    process.env.TZ = tz;
+    const values = [0.2, 3.1, 0, 1.4, 5.2];
+    for (const kind of ['line', 'bar']) {
+      const config = { kind, x: 'day', y: ['v'] };
+      expect(xLabels(config, days('2027-01-01', values))).toEqual(['Jan', '2', '3', '4', '5']);
+      expect(xLabels(config, days('2026-12-30', values))).toEqual(['30', '31', 'Jan', '2', '3']);
+    }
+    // Hours are laid out in the viewer's zone, so the year starts at the local midnight.
+    const evening = new Date(2026, 11, 31, 21).getTime();
+    const hours = inferTable(
+      Array.from({ length: 7 }, (_, i) => ({ at: new Date(evening + i * 3_600_000).toISOString(), v: i })),
+    );
+    const labels = xLabels({ kind: 'line', x: 'at', y: ['v'] }, hours);
+    expect(labels).toContain('Jan');
+    expect(labels).not.toContain('2027');
+  });
+
+  it('keeps the year on an axis of months or years', () => {
+    process.env.TZ = tz;
+    const config = { kind: 'line', x: 'day', y: ['v'] };
+    expect(xLabels(config, weekly('2026-10-15', 160))).toEqual(['Nov', 'Dec', '2027', 'Feb', 'Mar']);
+    const years = inferTable([2022, 2023, 2024, 2025, 2026].map((y, v) => ({ day: `${y}-01-01`, v })));
+    expect(xLabels(config, years)).toEqual(['2022', '2023', '2024', '2025', '2026']);
+  });
+
   // ECharts steps days within each month (1, 8, 15, …) and used to keep the step after the month's last one as a tick
   // of its own, so "Oct 6" sat right after "Oct": irregular labels on every 30- and 90-day view.
   const weekly = (from: string, n: number) =>

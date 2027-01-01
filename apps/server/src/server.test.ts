@@ -1358,6 +1358,10 @@ describe('MCP tools', () => {
         'restore_version',
       ]),
     );
+    // A client may repeat a call to an idempotent tool after a dropped connection. Repeating any other write would add
+    // a second dashboard, version or file.
+    const idempotent = tools.filter((t) => t.annotations?.idempotentHint).map((t) => t.name);
+    expect(idempotent).toEqual(['set_visibility']);
     const ref = await client.callTool({ name: 'get_reference', arguments: {} });
     expect(text(ref)).toContain('timeBucket');
     expect(text(ref)).toContain('Sound cues');
